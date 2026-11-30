@@ -19,9 +19,11 @@ class TimeoutTransport(xmlrpc.client.Transport):
         return http.client.HTTPConnection(host, timeout=self.timeout)
 
 
-def get_client(context: str = "odoo client"):
-    """Authenticate on the ODOO API and return an execute callable (None on timeout)."""
-    transport = TimeoutTransport(timeout=15)
+def get_client(context: str = "odoo client", timeout: int = 15):
+    """Authenticate on the ODOO API and return an execute callable (None on timeout).
+
+    ``timeout`` (seconds) applies to each call, the authentication included."""
+    transport = TimeoutTransport(timeout=timeout)
 
     common = xmlrpc.client.ServerProxy(
         Config.ODOO_API_URL + "common", transport=transport

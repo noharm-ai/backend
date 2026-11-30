@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from markupsafe import escape
 
+from config import Config
 from exception.validation_error import ValidationError
 from models.appendix import Memory, SchemaConfig, SchemaConfigAudit
 from models.enums import MemoryEnum
@@ -40,9 +41,11 @@ MAX_RUNS = 30
 # Life of the getname token handed to the page: one lookup, made right away.
 AUTH_TOKEN_SECONDS = 60
 # The helpdesk is called while the page waits, behind a gateway that gives up
-# at ~29s, and each call may take the client's own 15s timeout: past this many
-# seconds no new call is started, and the run is saved without the ticket.
-TICKET_BUDGET_SECONDS = 10
+# at ~29s. The clock starts before the authentication; past the budget no call
+# is started, and each call (the authentication included) has its own timeout:
+# the worst case is the budget plus one call, well under the gateway's limit.
+TICKET_BUDGET_SECONDS = 12
+TICKET_CALL_TIMEOUT = 8
 # What the app receives before the getname of a schema is configured (the
 # default of auth_service is http://localhost/{idPatient}): localhost, no port.
 _PLACEHOLDER_HOST = "localhost"
@@ -66,6 +69,7 @@ _CHECK_LABELS = {
     "database": "Banco de dados do hospital",
     "auth_config": "Autenticação configurada",
     "lookup": "Consulta de nome",
+    "lookup_multiple": "Consulta de nomes em lote (listas)",
     # what the person saw when the page asked them to open the getname in a tab
     "manual": "O que apareceu ao abrir o getname em uma aba",
 }
@@ -235,8 +239,23 @@ def _base_url(name_url: str) -> str | None:
 
     # the getname may sit behind a path prefix: keep what comes before its route
     prefix = parts.path.split("patient-name")[0] if "patient-name" in parts.path else "/"
+    # host and port only: user info in the url is a credential and stays here
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    netloc = f"{host}:{port}" if port else host
 
-    return f"{parts.scheme}://{parts.netloc}{prefix if prefix.endswith('/') else prefix + '/'}"
+    return f"{parts.scheme}://{netloc}{prefix if prefix.endswith('/') else prefix + '/'}"
+
+
+def _has_credentials(url: str) -> bool:
+    """Whether a url carries something to authenticate with (user info, query
+    parameters such as an api key): like the memory's headers, that is a
+    credential and is not handed to an anonymous page"""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return True
+
+    return bool(parts.username or parts.password or parts.query)
 
 
 def _test_plan(schema: str) -> dict:
@@ -267,10 +286,9 @@ def _test_plan(schema: str) -> dict:
         "mode": "browser",
         "baseUrl": None,
         "nameUrl": None,
+        "multipleNameUrl": None,
         "lookup": "skip",
-        # the app authenticates with headers of the memory (never handed out):
-        # the page cannot judge the getname's authentication by the type alone
-        "customHeaders": bool(name_memory.get("headers")),
+        "customHeaders": False,
     }
 
     # the names come through the NoHarm backend: nothing for a browser to reach
@@ -285,15 +303,27 @@ def _test_plan(schema: str) -> dict:
         return plan
 
     plan["baseUrl"] = base_url
-    plan["nameUrl"] = name_url if _ID_FLAG in name_url else None
+    multiple_url = name_memory.get("multiple") or ""
 
-    if plan["nameUrl"]:
-        if plan["getnameType"] == "auth":
-            plan["lookup"] = "token"
-        elif not name_memory.get("headers"):
-            # custom headers are a credential of an older setup: they are not
-            # handed to an anonymous page, so that lookup is left out
-            plan["lookup"] = "open"
+    # The app authenticates with something of the memory - headers, or user
+    # info / query parameters in the urls. Those are credentials of an older
+    # setup and are never handed to an anonymous page: the lookups are left
+    # out, and the page is told, since it cannot then judge the getname's
+    # authentication by the type alone.
+    if (
+        name_memory.get("headers")
+        or _has_credentials(name_url)
+        or (multiple_url and _has_credentials(multiple_url))
+    ):
+        plan["customHeaders"] = True
+        return plan
+
+    plan["nameUrl"] = name_url if _ID_FLAG in name_url else None
+    # the url the lists of patients use, when the schema has one
+    plan["multipleNameUrl"] = multiple_url if _base_url(multiple_url) else None
+
+    if plan["nameUrl"] or plan["multipleNameUrl"]:
+        plan["lookup"] = "token" if plan["getnameType"] == "auth" else "open"
 
     return plan
 
@@ -372,7 +402,10 @@ def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
 
     server = urlsplit(plan["baseUrl"])
     port = server.port or (443 if server.scheme == "https" else 80)
-    origin = extra["environment"].get("pageOrigin") or "o site da NoHarm"
+    # The site IT is asked to allow is the app's own address, from the
+    # configuration - never the origin the page posted, which anyone holding
+    # the link can write (that one is shown in the receipt, as data).
+    origin = (Config.MAIL_HOST or "").rstrip("/") or "o site da NoHarm"
     problem, request = (text.format(origin=origin) for text in message)
 
     lines = [
@@ -429,7 +462,7 @@ def _receipt_html(
         ("Tipo do getname", plan["getnameType"]),
         ("URL testada", plan["baseUrl"] or "-"),
         ("Versão do getname", environment.get("getnameVersion") or "-"),
-        ("Origem da página", environment.get("pageOrigin") or "-"),
+        ("Origem informada pela página", environment.get("pageOrigin") or "-"),
         ("IP público de quem testou", client_ip or "-"),
         ("Navegador", environment.get("browser") or "-"),
         ("Sistema operacional", environment.get("platform") or "-"),
@@ -481,9 +514,9 @@ def _ticket_title(link: SchemaConfigAudit, result_status: str) -> str:
     )
 
 
-def _within_budget(client, seconds: float):
-    """The helpdesk client, refusing to start a call once the time is spent"""
-    deadline = time.monotonic() + seconds
+def _within_budget(client, deadline: float):
+    """The helpdesk client, refusing to start a call once the time is spent
+    (``deadline`` is a ``time.monotonic()`` timestamp)"""
 
     def execute(**kwargs):
         """One helpdesk call, if there is still time for it"""
@@ -509,6 +542,10 @@ def _find_ticket(client, link: SchemaConfigAudit) -> dict | None:
         ],
         options={"fields": ["id", "ticket_ref"], "limit": 1},
     )
+    # no answer (the client returns None on a timeout) is not "no ticket":
+    # taking it for one would open the duplicate this search exists to prevent
+    if found is None:
+        raise TimeoutError("helpdesk did not answer the search for the link's ticket")
     if not found:
         return None
 
@@ -596,30 +633,25 @@ def _update_ticket(client, ticket: dict, title: str, receipt: str) -> None:
 
 
 def _register_ticket(
-    link: SchemaConfigAudit, previous: list[SchemaConfigAudit], title: str, receipt: str
+    link: SchemaConfigAudit, recorded: dict | None, title: str, receipt: str
 ) -> dict:
-    """One ticket per link: the first run opens it, the others add a note. The
-    helpdesk failing never loses the run - it is saved without a ticket and the
-    next run tries again, first looking in the helpdesk for a ticket of this
-    link that was opened and never recorded."""
-    ticket = next(
-        (
-            {
-                "ticket_id": result.extra["ticket_id"],
-                "ticket_ref": result.extra.get("ticket_ref"),
-            }
-            for result in previous
-            if (result.extra or {}).get("ticket_id")
-        ),
-        None,
-    )
+    """One ticket per link: the first run opens it, the others add a note.
+    ``recorded`` is the ticket an earlier run of the link saved, if any; without
+    one, the helpdesk is searched for a ticket of this link that was opened and
+    never recorded. The helpdesk failing leaves the run without a ticket - it is
+    already saved - and the next run tries again."""
+    ticket = recorded
+    # the clock starts before the authentication: it can be the slow call
+    deadline = time.monotonic() + TICKET_BUDGET_SECONDS
 
     try:
-        client = odoo_client.get_client(context="getname validation")
+        client = odoo_client.get_client(
+            context="getname validation", timeout=TICKET_CALL_TIMEOUT
+        )
         if client is None:
             return ticket or {}
 
-        client = _within_budget(client, seconds=TICKET_BUDGET_SECONDS)
+        client = _within_budget(client, deadline=deadline)
         if ticket is None:
             ticket = _find_ticket(client=client, link=link)
         if ticket is None:
@@ -646,8 +678,9 @@ def save_result(
     ``client_ip`` (the address the run was posted from) goes to the ticket
     only, for who talks to the hospital's IT: it is not kept in the result row,
     which the admin project lists."""
-    # the lock makes two runs of one link queue here, so a link never opens two
-    # tickets and never goes past MAX_RUNS
+    # The lock makes two runs of one link queue here, so a link never goes past
+    # MAX_RUNS. It is held only until the run is saved: the helpdesk is slow,
+    # and a second run of the link must not wait on it holding a connection.
     link = _require_link(token=token, lock=True)
     previous = getname_validation_repository.list_results(link)
     plan = _test_plan(schema=link.schemaName)
@@ -671,28 +704,44 @@ def save_result(
         "ticket_id": None,
         "ticket_ref": None,
     }
+    run = len(previous) + 1
+    recorded = next(
+        (
+            {
+                "ticket_id": result.extra["ticket_id"],
+                "ticket_ref": result.extra.get("ticket_ref"),
+            }
+            for result in previous
+            if (result.extra or {}).get("ticket_id")
+        ),
+        None,
+    )
+
+    # The run is saved and committed BEFORE the helpdesk is called: whatever
+    # happens there (a timeout, the request being cut by the gateway), the run
+    # is not lost. The commit also releases the lock on the link.
+    id_result = getname_validation_repository.add_result(link=link, extra=extra).id
+    db.session.commit()
 
     ticket = _register_ticket(
         link=link,
-        previous=previous,
+        recorded=recorded,
         title=_ticket_title(link=link, result_status=result_status),
         receipt=_receipt_html(
             schema=link.schemaName,
             plan=plan,
             extra=extra,
-            run=len(previous) + 1,
+            run=run,
             client_ip=_client_ip(client_ip),
         ),
     )
-    extra["ticket_id"] = ticket.get("ticket_id")
-    extra["ticket_ref"] = ticket.get("ticket_ref")
-
-    getname_validation_repository.add_result(link=link, extra=extra)
+    if ticket.get("ticket_id"):
+        getname_validation_repository.set_ticket(id_result=id_result, ticket=ticket)
 
     return {
         "saved": True,
         "status": result_status,
-        "ticket": extra["ticket_ref"],
-        "runs": len(previous) + 1,
+        "ticket": ticket.get("ticket_ref"),
+        "runs": run,
         "maxRuns": MAX_RUNS,
     }

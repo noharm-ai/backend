@@ -30,6 +30,8 @@ LINK_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef"  # gitleaks:all
 NAME_URL = "https://getname.example.org/patient-name/{idPatient}"
 MULTIPLE_URL = "https://getname.example.org/patient-name/multiple"
 CREATED_BY = 1
+# the address of the app, as the backend's configuration has it
+APP_ORIGIN = "https://app.example.com"
 
 PASSED_RESULT = {
     "status": "passed",
@@ -83,23 +85,39 @@ def _set_getname(config: dict | None, memory: dict | None):
 
 @pytest.fixture
 def getname_setup():
-    """A getname of type default reached by the browser; restores everything"""
+    """A getname of type default reached by the browser, and the app's own
+    address as the configuration has it; restores everything"""
     original = session.execute(
         text(
             "SELECT CAST(configuracao AS text) FROM public.schema_config "
             "WHERE schema_name = 'demo'"
         )
     ).scalar()
+    original_memory = session.execute(
+        text(
+            "SELECT CAST(valor AS text), update_at, update_by FROM demo.memoria "
+            "WHERE tipo = 'getnameurl'"
+        )
+    ).all()
     _clean_rows()
     _set_getname(
         config={"type": "default"},
         memory={"value": NAME_URL, "multiple": MULTIPLE_URL},
     )
 
-    yield
+    with patch.object(getname_validation_service.Config, "MAIL_HOST", APP_ORIGIN):
+        yield
 
     _clean_rows()
     session.execute(text("DELETE FROM demo.memoria WHERE tipo = 'getnameurl'"))
+    for value, update_at, update_by in original_memory:
+        session.execute(
+            text(
+                "INSERT INTO demo.memoria (tipo, valor, update_at, update_by) "
+                "VALUES ('getnameurl', CAST(:value AS json), :update_at, :update_by)"
+            ),
+            {"value": value, "update_at": update_at, "update_by": update_by},
+        )
     session.execute(
         text(
             "UPDATE public.schema_config SET configuracao = CAST(:config AS jsonb) "
@@ -228,6 +246,7 @@ def test_link_needs_no_authentication(client, getname_setup):
     assert data["getnameType"] == "default"
     assert data["baseUrl"] == "https://getname.example.org/"
     assert data["nameUrl"] == NAME_URL
+    assert data["multipleNameUrl"] == MULTIPLE_URL
     assert data["lookup"] == "open"
     assert data["customHeaders"] is False
     assert data["runs"] == 0
@@ -379,6 +398,50 @@ def test_custom_headers_are_never_handed_out(client, getname_setup):
     # them), never what they are
     assert response.get_json()["data"]["customHeaders"] is True
     assert "zztest-header" not in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize(
+    "memory",
+    [
+        {"value": "https://zzuser:zzpass@getname.example.org/patient-name/{idPatient}"},
+        {"value": "https://getname.example.org/patient-name/{idPatient}?apikey=zzkey"},
+        {
+            "value": NAME_URL,
+            "multiple": "https://getname.example.org/patient-name/multiple?apikey=zzkey",
+        },
+    ],
+)
+def test_credentials_in_the_urls_are_never_handed_out(client, getname_setup, memory):
+    """User info or a query parameter in a url is a credential like the
+    headers: the page gets the host to test and nothing to authenticate with."""
+    _set_getname(config={"type": "default"}, memory=memory)
+    token = _create_link()
+
+    response = client.get(f"/public/getname-validation/{token}")
+
+    data = response.get_json()["data"]
+    assert data["baseUrl"] == "https://getname.example.org/"
+    assert data["nameUrl"] is None
+    assert data["multipleNameUrl"] is None
+    assert data["lookup"] == "skip"
+    assert data["customHeaders"] is True
+    for secret in ("zzuser", "zzpass", "zzkey"):
+        assert secret not in response.get_data(as_text=True)
+
+
+def test_only_the_batch_url_is_enough_for_a_lookup(client, getname_setup):
+    """A schema whose single url is not a template still has its lists tested."""
+    _set_getname(
+        config={"type": "auth", "secret": GETNAME_SECRET},
+        memory={"value": "https://getname.example.org/", "multiple": MULTIPLE_URL},
+    )
+    token = _create_link()
+
+    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+
+    assert data["nameUrl"] is None
+    assert data["multipleNameUrl"] == MULTIPLE_URL
+    assert data["lookup"] == "token"
 
 
 # --- the getname token ------------------------------------------------------
@@ -568,7 +631,7 @@ def test_ticket_carries_the_message_for_the_hospital_it(client, getname_setup):
     ]
     assert "Mensagem sugerida para a TI do hospital" in description
     assert "Servidor do getname: getname.example.org, porta 443 (https)" in description
-    assert "Site que faz as chamadas: https://app.example.com" in description
+    assert f"Site que faz as chamadas: {APP_ORIGIN}" in description
     assert "liberar o acesso da rede dos computadores" in description
 
 
@@ -682,16 +745,22 @@ def test_no_message_for_it_when_the_fix_is_not_theirs(client, getname_setup):
     assert "Mensagem sugerida" not in note["body"]
 
 
-def test_message_for_it_escapes_the_origin_the_page_sent(client, getname_setup):
-    """The origin comes from an anonymous browser and lands in the helpdesk."""
+def test_message_for_it_names_the_app_never_the_origin_the_page_sent(
+    client, getname_setup
+):
+    """The message asks IT to allow a site to reach the internal network: that
+    site is the app's own address, from the configuration. The origin the page
+    posted is anyone's to write and stays in the receipt, as data, escaped."""
     token = _create_link()
     odoo = _odoo()
     payload = dict(
         PASSED_RESULT,
         status="failed",
-        diagnosis="dns",
-        checks=[{"id": "reachability", "status": "failed", "code": "unreachable"}],
-        environment={"pageOrigin": "<b>https://app.example.com</b>"},
+        diagnosis="local_network_denied",
+        checks=[
+            {"id": "reachability", "status": "failed", "code": "local_network_denied"}
+        ],
+        environment={"pageOrigin": "<b>https://evil.example.org</b>"},
     )
 
     _post_result(client, token, payload=payload, odoo=odoo)
@@ -699,8 +768,86 @@ def test_message_for_it_escapes_the_origin_the_page_sent(client, getname_setup):
     description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
         "description"
     ]
-    assert "<b>https://app.example.com" not in description
-    assert "&lt;b&gt;https://app.example.com" in description
+    message = description[description.index("Mensagem sugerida") :]
+    assert f"liberar {APP_ORIGIN} na política" in message
+    assert f"Site que faz as chamadas: {APP_ORIGIN}" in message
+    assert "evil.example.org" not in message
+    # in the receipt it is shown as what it is, and escaped
+    [posted] = re.findall(
+        r"Origem informada pela página</strong></td><td>([^<]*)</td>", description
+    )
+    assert posted == "&lt;b&gt;https://evil.example.org&lt;/b&gt;"
+
+
+def test_run_is_saved_before_the_helpdesk_is_called(client, getname_setup):
+    """The helpdesk is slow and the request can be cut while it is called: by
+    then the run is already committed, and the link is no longer locked."""
+    token = _create_link()
+    odoo = _odoo()
+    answer = odoo.side_effect
+    seen = []
+
+    def execute(model, action, payload, options):
+        """The helpdesk, noting what another connection sees when it is called"""
+        seen.append(len(_results()))
+        return answer(model=model, action=action, payload=payload, options=options)
+
+    odoo.side_effect = execute
+
+    response = _post_result(client, token, odoo=odoo)
+
+    assert response.get_json()["data"]["ticket"] == "T4321"
+    assert seen and all(count == 1 for count in seen)
+    assert _results()[0]["extra"]["ticket_id"] == 4321
+
+
+def test_search_that_gets_no_answer_does_not_open_a_ticket(client, getname_setup):
+    """The helpdesk client answers None on a timeout. For the search of the
+    link's ticket that is "no answer", not "no ticket": opening one then would
+    be the duplicate the search exists to prevent."""
+    token = _create_link()
+    odoo = _odoo()
+    answer = odoo.side_effect
+
+    def execute(model, action, payload, options):
+        """The helpdesk, timing out on the search by the link's marker"""
+        if action == "search_read" and _is_search_by_link(payload):
+            return None
+        return answer(model=model, action=action, payload=payload, options=options)
+
+    odoo.side_effect = execute
+
+    response = _post_result(client, token, odoo=odoo)
+
+    assert response.get_json()["data"] == {
+        "saved": True,
+        "status": "passed",
+        "ticket": None,
+        "runs": 1,
+        "maxRuns": getname_validation_service.MAX_RUNS,
+    }
+    assert not _calls(odoo, "helpdesk.ticket", "web_save")
+    assert _results()[0]["extra"]["ticket_id"] is None
+
+
+def test_helpdesk_calls_have_a_short_timeout_of_their_own(client, getname_setup):
+    """Each call is cut short so that the budget plus one call stays under the
+    gateway's limit."""
+    token = _create_link()
+
+    with patch.object(
+        getname_validation_service.odoo_client, "get_client", return_value=_odoo()
+    ) as get_client:
+        client.post(f"/public/getname-validation/{token}/result", json=PASSED_RESULT)
+
+    assert get_client.call_args.kwargs["timeout"] == (
+        getname_validation_service.TICKET_CALL_TIMEOUT
+    )
+    assert (
+        getname_validation_service.TICKET_BUDGET_SECONDS
+        + getname_validation_service.TICKET_CALL_TIMEOUT
+        < 25
+    )
 
 
 def test_ticket_opened_and_never_recorded_is_found_again(client, getname_setup):

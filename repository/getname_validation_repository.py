@@ -65,3 +65,22 @@ def add_result(link: SchemaConfigAudit, extra: dict) -> SchemaConfigAudit:
     db.session.flush()
 
     return result
+
+
+def set_ticket(id_result: int, ticket: dict) -> None:
+    """Record on a saved run the ticket its receipt went to"""
+    result = (
+        db.session.query(SchemaConfigAudit)
+        .filter(SchemaConfigAudit.id == id_result)
+        .first()
+    )
+    if result is None:
+        return
+
+    # a new dict: a change inside a JSON value is not seen as a change
+    result.extra = dict(
+        result.extra,
+        ticket_id=ticket.get("ticket_id"),
+        ticket_ref=ticket.get("ticket_ref"),
+    )
+    db.session.flush()
