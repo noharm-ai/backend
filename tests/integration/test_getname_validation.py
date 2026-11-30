@@ -16,9 +16,11 @@ from unittest.mock import MagicMock, patch
 
 import jwt
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
+from mobile import app as mobile_app
 from models.enums import SchemaConfigAuditTypeEnum
+from models.main import db
 from services import getname_validation_service
 from tests.conftest import session, session_commit
 
@@ -172,6 +174,21 @@ def _results() -> list[dict]:
     return [
         {"extra": row[0], "created_by": row[1], "schema": row[2]} for row in rows
     ]
+
+
+def _tickets() -> list[dict]:
+    """The ticket rows saved (one per link that has a ticket), oldest first"""
+    rows = session.execute(
+        text(
+            "SELECT extra, created_by FROM public.schema_config_audit "
+            "WHERE tp_audit = :type AND extra ->> 'action' = 'validation_ticket' "
+            "ORDER BY idschema_config_audit"
+        ),
+        {"type": AUDIT_TYPE},
+    ).all()
+    session_commit()
+
+    return [dict(row[0], created_by=row[1]) for row in rows]
 
 
 def _is_search_by_link(payload) -> bool:
@@ -519,8 +536,8 @@ def test_result_is_saved_as_the_contract_says(client, getname_setup):
     assert extra["diagnosis"] == "ok"
     assert extra["getname_type"] == "default"
     assert extra["base_url"] == "https://getname.example.org/"
-    assert extra["ticket_id"] == 4321
-    assert extra["ticket_ref"] == "T4321"
+    # the run is written once and never touched again: the ticket is not in it
+    assert "ticket_id" not in extra and "ticket_ref" not in extra
     assert extra["checks"][0] == {
         "id": "reachability",
         "status": "passed",
@@ -530,6 +547,193 @@ def test_result_is_saved_as_the_contract_says(client, getname_setup):
         "detail": None,
     }
     assert extra["environment"]["permissions"] == {"local-network-access": "granted"}
+
+
+def test_ticket_is_a_row_of_its_own_as_the_contract_says(client, getname_setup):
+    """The row admin reads the ticket of a link from: its shape is a contract."""
+    token = _create_link()
+
+    _post_result(client, token, odoo=_odoo())
+
+    [result] = session.execute(
+        text(
+            "SELECT idschema_config_audit FROM public.schema_config_audit "
+            "WHERE tp_audit = :type AND extra ->> 'action' = 'validation_result'"
+        ),
+        {"type": AUDIT_TYPE},
+    ).all()
+    session_commit()
+    assert _tickets() == [
+        {
+            "action": "validation_ticket",
+            "link_id": int(token.split("-")[0]),
+            "result_id": result[0],
+            "ticket_id": 4321,
+            "ticket_ref": "T4321",
+            "created_by": CREATED_BY,
+        }
+    ]
+
+
+def test_ticket_row_written_by_another_run_meanwhile_is_not_repeated(
+    client, getname_setup
+):
+    """Two runs can both meet a link without a ticket: the run is committed
+    (and the lock released) before the helpdesk is called. The one that comes
+    back second finds the other's row and writes none."""
+    token = _create_link()
+    id_link = int(token.split("-")[0])
+    odoo = _odoo()
+    answer = odoo.side_effect
+
+    def execute(model, action, payload, options):
+        """The helpdesk; while it opens the ticket, another run records it"""
+        if model == "helpdesk.ticket" and action == "web_save":
+            session.execute(
+                text(
+                    "INSERT INTO public.schema_config_audit "
+                    "(schema_name, tp_audit, extra, created_at, created_by) "
+                    "VALUES ('demo', :type, CAST(:extra AS json), now(), :created_by)"
+                ),
+                {
+                    "type": AUDIT_TYPE,
+                    "created_by": CREATED_BY,
+                    "extra": json.dumps(
+                        {
+                            "action": "validation_ticket",
+                            "link_id": id_link,
+                            "result_id": 0,
+                            "ticket_id": 9876,
+                            "ticket_ref": "T9876",
+                        }
+                    ),
+                },
+            )
+            session_commit()
+        return answer(model, action, payload, options)
+
+    odoo.side_effect = execute
+
+    response = _post_result(client, token, odoo=odoo)
+
+    assert response.status_code == 200
+    # the row is the link's ticket: the page is told that one, not the ticket
+    # this run opened, which no row records and no later run will update
+    assert response.get_json()["data"]["ticket"] == "T9876"
+    assert [ticket["ticket_ref"] for ticket in _tickets()] == ["T9876"]
+
+
+def test_link_with_runs_of_the_old_contract_keeps_its_ticket(client, getname_setup):
+    """Runs saved before the ticket had a row of its own carry it themselves.
+    A link still alive goes on with that ticket - found without searching the
+    helpdesk, never opened again - and gets its ticket row."""
+    token = _create_link()
+    id_link = int(token.split("-")[0])
+    session.execute(
+        text(
+            "INSERT INTO public.schema_config_audit "
+            "(schema_name, tp_audit, extra, created_at, created_by) "
+            "VALUES ('demo', :type, CAST(:extra AS json), now(), :created_by)"
+        ),
+        {
+            "type": AUDIT_TYPE,
+            "created_by": CREATED_BY,
+            "extra": json.dumps(
+                {
+                    "action": "validation_result",
+                    "link_id": id_link,
+                    "status": "failed",
+                    "diagnosis": "unreachable",
+                    "checks": [],
+                    "ticket_id": 777,
+                    "ticket_ref": "T0777",
+                }
+            ),
+        },
+    )
+    session_commit()
+    odoo = _odoo(ticket_id=777, ticket_ref="T0777")
+
+    response = _post_result(client, token, odoo=odoo)
+
+    assert response.get_json()["data"]["ticket"] == "T0777"
+    assert response.get_json()["data"]["runs"] == 2
+    assert not _calls(odoo, "helpdesk.ticket", "web_save")
+    assert not [
+        call
+        for call in _calls(odoo, "helpdesk.ticket", "search_read")
+        if _is_search_by_link(call.kwargs["payload"])
+    ]
+    [note] = _calls(odoo, "mail.message", "create")
+    assert note.kwargs["payload"][0]["res_id"] == 777
+    [ticket] = _tickets()
+    assert (ticket["link_id"], ticket["ticket_id"], ticket["ticket_ref"]) == (
+        id_link,
+        777,
+        "T0777",
+    )
+
+    # from then on the row answers, and it is written once
+    _post_result(client, token, odoo=odoo)
+    assert len(_tickets()) == 1
+
+
+def test_ticket_row_that_cannot_be_saved_does_not_fail_the_run(client, getname_setup):
+    """The run is saved and the ticket is open by then: the page is told so."""
+    token = _create_link()
+
+    with patch.object(
+        getname_validation_service.getname_validation_repository,
+        "add_ticket",
+        side_effect=RuntimeError("no insert"),
+    ):
+        response = _post_result(client, token, odoo=_odoo())
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["saved"] is True
+    assert response.get_json()["data"]["ticket"] == "T4321"
+    assert len(_results()) == 1
+    assert _tickets() == []
+
+    # the next run finds the ticket in the helpdesk by its marker and records it
+    odoo = _odoo(existing=True)
+    _post_result(client, token, odoo=odoo)
+    assert not _calls(odoo, "helpdesk.ticket", "web_save")
+    assert [ticket["ticket_ref"] for ticket in _tickets()] == ["T4321"]
+
+
+def test_audit_table_is_only_inserted_into_never_updated_or_locked(
+    client, getname_setup
+):
+    """The application's database user has INSERT and SELECT on the audit
+    table, not UPDATE. An UPDATE fails there, and so does a row lock (SELECT ...
+    FOR UPDATE asks for the UPDATE privilege): the test database connects as a
+    superuser and would let both through, so the statements are checked."""
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        """Keep what the application sends to the database"""
+        statements.append(" ".join(statement.split()).lower())
+
+    token = _create_link()
+    client.get(f"/public/getname-validation/{token}")
+    with mobile_app.app_context():
+        engine = db.engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        # the first run opens the ticket, the second adds a note to it
+        _post_result(client, token, odoo=_odoo())
+        _post_result(client, token, odoo=_odoo())
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    on_audit = [s for s in statements if "schema_config_audit" in s]
+    assert any(s.startswith("insert into public.schema_config_audit") for s in on_audit)
+    assert not [s for s in on_audit if s.startswith(("update", "delete"))]
+    assert not [s for s in statements if "for update" in s or "for share" in s]
+    # what serializes the runs of a link instead: an advisory lock
+    assert [s for s in statements if "pg_advisory_xact_lock" in s]
+    assert len(_results()) == 2 and len(_tickets()) == 1
 
 
 def test_first_run_opens_the_ticket(client, getname_setup):
@@ -582,7 +786,9 @@ def test_next_runs_go_to_the_same_ticket(client, getname_setup):
         [4321],
         {"name": f"[Validação] Getname demo (link {token.split('-')[0]}): Falhou"},
     ]
-    assert [r["extra"]["ticket_id"] for r in _results()] == [4321, 4321]
+    # two runs, one ticket row: the link's
+    assert len(_results()) == 2
+    assert [t["ticket_id"] for t in _tickets()] == [4321]
 
 
 def test_what_the_person_saw_names_the_cause_on_the_ticket(client, getname_setup):
@@ -798,7 +1004,7 @@ def test_run_is_saved_before_the_helpdesk_is_called(client, getname_setup):
 
     assert response.get_json()["data"]["ticket"] == "T4321"
     assert seen and all(count == 1 for count in seen)
-    assert _results()[0]["extra"]["ticket_id"] == 4321
+    assert [t["ticket_id"] for t in _tickets()] == [4321]
 
 
 def test_search_that_gets_no_answer_does_not_open_a_ticket(client, getname_setup):
@@ -827,7 +1033,8 @@ def test_search_that_gets_no_answer_does_not_open_a_ticket(client, getname_setup
         "maxRuns": getname_validation_service.MAX_RUNS,
     }
     assert not _calls(odoo, "helpdesk.ticket", "web_save")
-    assert _results()[0]["extra"]["ticket_id"] is None
+    assert len(_results()) == 1
+    assert _tickets() == []
 
 
 def test_helpdesk_calls_have_a_short_timeout_of_their_own(client, getname_setup):
@@ -872,7 +1079,7 @@ def test_ticket_opened_and_never_recorded_is_found_again(client, getname_setup):
     ]
     [note] = _calls(odoo, "mail.message", "create")
     assert note.kwargs["payload"][0]["res_id"] == 777
-    assert _results()[0]["extra"]["ticket_id"] == 777
+    assert [t["ticket_id"] for t in _tickets()] == [777]
 
     # once a row has it, the helpdesk is not searched again
     odoo = _odoo(ticket_id=777, ticket_ref="T0777", existing=True)
@@ -904,7 +1111,7 @@ def test_ticket_is_recorded_even_if_its_reference_cannot_be_read(
     response = _post_result(client, token, odoo=odoo)
 
     assert response.get_json()["data"]["ticket"] == "4321"
-    assert _results()[0]["extra"]["ticket_id"] == 4321
+    assert [t["ticket_id"] for t in _tickets()] == [4321]
 
 
 def test_helpdesk_is_not_called_past_its_time_budget(client, getname_setup):
@@ -956,7 +1163,8 @@ def test_helpdesk_down_never_loses_the_run(client, getname_setup):
 
     assert response.get_json()["data"]["ticket"] == "T4321"
     assert len(_calls(odoo, "helpdesk.ticket", "web_save")) == 1
-    assert [r["extra"]["ticket_id"] for r in _results()] == [None, None, 4321]
+    assert len(_results()) == 3
+    assert [t["ticket_id"] for t in _tickets()] == [4321]
 
 
 def test_a_failed_check_never_counts_as_passed(client, getname_setup):
