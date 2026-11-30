@@ -670,6 +670,58 @@ def _register_ticket(
     return ticket or {}
 
 
+def _ticket_of_old_runs(previous: list[SchemaConfigAudit]) -> dict | None:
+    """The ticket of a link whose runs were saved before the ticket had a row
+    of its own: the first of them that carries one."""
+    return next(
+        (
+            {
+                "ticket_id": result.extra["ticket_id"],
+                "ticket_ref": result.extra.get("ticket_ref"),
+            }
+            for result in previous
+            if (result.extra or {}).get("ticket_id")
+        ),
+        None,
+    )
+
+
+def _record_ticket(link: SchemaConfigAudit, id_result: int, ticket: dict) -> dict:
+    """Write the ticket row of a link that has none, and return the ticket the
+    link is left with. Under the link's lock again (saving the run released
+    it), so two runs that both met the link without a ticket leave one row: the
+    second finds the first's and answers with it, even when each opened a
+    ticket of its own. The run is already saved and the ticket already exists
+    in the helpdesk: a failure here is logged and does not fail the run - the
+    next one finds the ticket by its marker."""
+    schema = link.schemaName
+
+    try:
+        getname_validation_repository.lock_link(id_link=link.id)
+        recorded = getname_validation_repository.get_ticket(link)
+        if recorded is None:
+            getname_validation_repository.add_ticket(
+                link=link, id_result=id_result, ticket=ticket
+            )
+            return ticket
+
+        if recorded["ticket_id"] != ticket["ticket_id"]:
+            logger.backend_logger.warning(
+                "getname validation: a second ticket was opened for a link of schema %s",
+                schema,
+            )
+        return recorded
+    except Exception:  # pylint: disable=broad-exception-caught
+        db.session.rollback()
+        logger.backend_logger.warning(
+            "getname validation: ticket row not saved for schema %s",
+            schema,
+            exc_info=True,
+        )
+
+    return ticket
+
+
 def save_result(
     token: str,
     request_data: GetnameValidationResultRequest,
@@ -705,7 +757,11 @@ def save_result(
         "environment": request_data.environment.model_dump(),
     }
     run = len(previous) + 1
-    recorded = getname_validation_repository.get_ticket(link)
+    # The ticket of the link is in its ticket row. A link that had runs before
+    # that row existed has it on those runs: it goes on being its ticket, and
+    # gets its row now.
+    ticket_row = getname_validation_repository.get_ticket(link)
+    recorded = ticket_row or _ticket_of_old_runs(previous)
 
     # The run is saved and committed BEFORE the helpdesk is called: whatever
     # happens there (a timeout, the request being cut by the gateway), the run
@@ -726,15 +782,10 @@ def save_result(
         ),
     )
     # The table takes INSERT only, so the ticket is a row of its own, written
-    # the first time the link has one (opened now, or found in the helpdesk).
-    # Under the link's lock again (the commit above released it), so two runs
-    # that both met the link without a ticket leave one row, not two.
-    if ticket.get("ticket_id") and recorded is None:
-        getname_validation_repository.lock_link(id_link=link.id)
-        if getname_validation_repository.get_ticket(link) is None:
-            getname_validation_repository.add_ticket(
-                link=link, id_result=id_result, ticket=ticket
-            )
+    # the first time the link has one (opened now, found in the helpdesk, or
+    # carried by its older runs).
+    if ticket.get("ticket_id") and ticket_row is None:
+        ticket = _record_ticket(link=link, id_result=id_result, ticket=ticket)
 
     return {
         "saved": True,
