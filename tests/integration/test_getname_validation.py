@@ -10,6 +10,7 @@ fixture, which also restores the schema's getname settings.
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -485,7 +486,11 @@ def test_first_run_opens_the_ticket(client, getname_setup):
     assert ticket["x_studio_tipo_chamado"] == 5
     assert ticket["partner_email"] == "demo"
     assert "Getname acessível e funcionando" in ticket["description"]
-    assert "https://getname.example.org/" in ticket["description"]
+    # the address tested, read from its row of the receipt
+    [tested] = re.findall(
+        r"URL testada</strong></td><td>([^<]*)</td>", ticket["description"]
+    )
+    assert tested == "https://getname.example.org/"
     assert not _calls(odoo, "mail.message", "create")
 
 
