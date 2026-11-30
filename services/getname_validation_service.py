@@ -186,7 +186,9 @@ def _resolve_link(
         return None, None
 
     id_link, secret = parsed
-    link = getname_validation_repository.get_link(id_link=id_link, lock=lock)
+    if lock:
+        getname_validation_repository.lock_link(id_link=id_link)
+    link = getname_validation_repository.get_link(id_link=id_link)
     if link is None:
         return None, None
 
@@ -636,7 +638,7 @@ def _register_ticket(
     link: SchemaConfigAudit, recorded: dict | None, title: str, receipt: str
 ) -> dict:
     """One ticket per link: the first run opens it, the others add a note.
-    ``recorded`` is the ticket an earlier run of the link saved, if any; without
+    ``recorded`` is the ticket the link already has a row for, if any; without
     one, the helpdesk is searched for a ticket of this link that was opened and
     never recorded. The helpdesk failing leaves the run without a ticket - it is
     already saved - and the next run tries again."""
@@ -701,21 +703,9 @@ def save_result(
         "base_url": plan["baseUrl"],
         "checks": checks,
         "environment": request_data.environment.model_dump(),
-        "ticket_id": None,
-        "ticket_ref": None,
     }
     run = len(previous) + 1
-    recorded = next(
-        (
-            {
-                "ticket_id": result.extra["ticket_id"],
-                "ticket_ref": result.extra.get("ticket_ref"),
-            }
-            for result in previous
-            if (result.extra or {}).get("ticket_id")
-        ),
-        None,
-    )
+    recorded = getname_validation_repository.get_ticket(link)
 
     # The run is saved and committed BEFORE the helpdesk is called: whatever
     # happens there (a timeout, the request being cut by the gateway), the run
@@ -735,8 +725,16 @@ def save_result(
             client_ip=_client_ip(client_ip),
         ),
     )
-    if ticket.get("ticket_id"):
-        getname_validation_repository.set_ticket(id_result=id_result, ticket=ticket)
+    # The table takes INSERT only, so the ticket is a row of its own, written
+    # the first time the link has one (opened now, or found in the helpdesk).
+    # Under the link's lock again (the commit above released it), so two runs
+    # that both met the link without a ticket leave one row, not two.
+    if ticket.get("ticket_id") and recorded is None:
+        getname_validation_repository.lock_link(id_link=link.id)
+        if getname_validation_repository.get_ticket(link) is None:
+            getname_validation_repository.add_ticket(
+                link=link, id_result=id_result, ticket=ticket
+            )
 
     return {
         "saved": True,
