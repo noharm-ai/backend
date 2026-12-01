@@ -77,11 +77,14 @@ def test_review_records_its_prescription_day(
     client, infection_controller_headers, infection_control, admission
 ):
     """The review keeps the prescription-day the record points at (where the
-    worklist shows the patient), not a later one the job hasn't reached"""
+    worklist shows the patient), not a later one it doesn't point at"""
     _prescribe_today(admission)
     review_day = _last_prescription_day(admission)
     _prescalc(_prescribe(admission, _day(1), _day(2)))
     assert _last_prescription_day(admission) != review_day
+    # the record still on the earlier day, as after a later one without
+    # antimicrobials, which prescalc leaves to the rule
+    _set("ci_atendimento", admission, fkprescricao_ultima=review_day)
 
     response = _review(
         client,

@@ -617,6 +617,42 @@ class TestAdmissionFeatures:
 
         assert "evaluatedPosology" not in features
 
+    def test_course_watching_its_expiry_keeps_it(self):
+        """A course whose evaluation watches its expiry keeps when it expires,
+        for prescalc to compare"""
+        course = _running()
+        evaluation = _evaluation(
+            1, id_drug=1, course_start=course.start, triggers=EXPIRED_TRIGGER
+        )
+        evaluation.conforming = True
+
+        (features,) = rule.admission_features(
+            ongoing=[course], evaluations=[evaluation]
+        )["courses"]
+
+        assert features["validUntil"] == evaluation.valid_until.isoformat()
+
+    @pytest.mark.parametrize(
+        "triggers, expired_pending_drugs",
+        [(POSOLOGY_TRIGGER, set()), (EXPIRED_TRIGGER, {1})],
+    )
+    def test_course_not_watching_its_expiry_keeps_none(
+        self, triggers, expired_pending_drugs
+    ):
+        """No expiry is kept when the evaluation doesn't watch it, nor while an
+        expired reason of the drug is open"""
+        course = _running()
+        evaluation = _evaluation(1, id_drug=1, course_start=course.start, triggers=triggers)
+        evaluation.conforming = True
+
+        (features,) = rule.admission_features(
+            ongoing=[course],
+            evaluations=[evaluation],
+            expired_pending_drugs=expired_pending_drugs,
+        )["courses"]
+
+        assert "validUntil" not in features
+
 
 def _antimicrobial(id_drug=1, **posology):
     """An antimicrobial item prescalc processed"""
@@ -641,6 +677,23 @@ class TestPrescalcNeedsRule:
         features = {"courses": [{"idDrug": 1}]}
 
         assert not rule.prescalc_needs_rule(features, [_antimicrobial(dose=4.0)])
+
+    @pytest.mark.parametrize(
+        "valid_until, needs",
+        [
+            (NOW - timedelta(hours=1), True),
+            (NOW, True),
+            (NOW + timedelta(hours=1), False),
+        ],
+    )
+    def test_expired_evaluation(self, valid_until, needs):
+        """A course whose evaluation watches its expiry needs the rule once it
+        expired: the daily prescription carries the course past it"""
+        features = {"courses": [{"idDrug": 1, "validUntil": valid_until.isoformat()}]}
+
+        assert (
+            rule.prescalc_needs_rule(features, [_antimicrobial()], now=NOW) is needs
+        )
 
     @pytest.mark.parametrize(
         "posologies, needs",
