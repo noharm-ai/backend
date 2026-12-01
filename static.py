@@ -79,25 +79,35 @@ def atendcalc(event: dict, context: any):
 def infection_control_sync(event: dict, context: any):
     """
     Infection control job: apply the rule to one followed admission. Called
-    by the scheduled job in backend-private, one admission at a time
+    by the scheduled job in backend-private, one admission at a time. The
+    optional `source` (why it was called: full, lite, queue, ...) is only
+    logged
     """
 
     schema: str = event.get("schema", None)
     admission_number: int = event.get("admission_number", None)
+    source: str | None = event.get("source", None)
 
     logger.backend_logger.warning(
         "infection control: schema: %s | admission_number: %s", schema, admission_number
     )
 
-    def _infection_control_sync_operation(user_context, schema, admission_number):
+    def _infection_control_sync_operation(
+        user_context, schema, admission_number, source
+    ):
         """Internal operation function for the infection control job."""
         return infection_control_job_service.sync_followed_admission(
             schema=schema,
             admission_number=admission_number,
             user_context=user_context,
+            source=source,
         )
 
-    params = {"schema": schema, "admission_number": admission_number}
+    params = {
+        "schema": schema,
+        "admission_number": admission_number,
+        "source": source,
+    }
 
     return execute_with_static_context(
         schema=schema, operation_func=_infection_control_sync_operation, params=params

@@ -74,6 +74,23 @@ def get_queued_at(queue: AdmissionQueueEnum, admission_number: int) -> datetime 
     )
 
 
+def get_queue_entry(queue: AdmissionQueueEnum, admission_number: int):
+    """When the admission was last (queued_at) and first (created_at) queued
+    for a consumer and what queued it (reasons), None when it is not queued"""
+    return (
+        db.session.query(
+            AdmissionQueue.queued_at,
+            AdmissionQueue.created_at,
+            AdmissionQueue.reasons,
+        )
+        .filter(
+            AdmissionQueue.queue == queue.value,
+            AdmissionQueue.admission_number == admission_number,
+        )
+        .one_or_none()
+    )
+
+
 def dequeue(
     queue: AdmissionQueueEnum, admission_number: int, queued_at: datetime
 ) -> bool:
