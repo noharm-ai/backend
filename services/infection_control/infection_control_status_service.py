@@ -177,6 +177,11 @@ class RuleEffect:
     pointer_moved: bool = False
     # what the worklist filters by (indicadores) changed
     features_changed: bool = False
+    # when the rule was due before this run and when it is due next
+    # (dt_proximo_recalculo), and how late this run came after it was due
+    due_before: datetime | None = None
+    due_after: datetime | None = None
+    due_lateness_seconds: int | None = None
 
     @property
     def rule_changed(self) -> bool:
@@ -214,6 +219,9 @@ class RuleEffect:
             "coveredUntilMoved": self.covered_until_moved,
             "pointerMoved": self.pointer_moved,
             "featuresChanged": self.features_changed,
+            "dueBefore": dateutils.to_iso(self.due_before),
+            "dueAfter": dateutils.to_iso(self.due_after),
+            "dueLatenessSeconds": self.due_lateness_seconds,
         }
 
 
@@ -666,6 +674,59 @@ def course_reasons(
     return reasons
 
 
+def course_stops_at(course: Course) -> datetime | None:
+    """When a running course stops running with no new prescription (see
+    is_ongoing): its end, plus the gap tolerance unless suspended. None for a
+    course with an open-ended order, which runs until someone suspends it"""
+    if course.last_item.suspended:
+        return course.end
+
+    if any(i.planned_end is None and not i.suspended for i in course.items):
+        return None
+
+    return course.end + GAP_TOLERANCE
+
+
+def next_due_at(
+    ongoing: list[Course],
+    evaluations: list[AntimicrobialEvaluation],
+    next_review_date: datetime | None,
+    now: datetime,
+    discharge_date: datetime | None = None,
+    exceptions: ReviewExceptions = NO_EXCEPTIONS,
+    review: bool = True,
+) -> datetime | None:
+    """The earliest moment after `now` when the rule would change the record
+    with no new data (dt_proximo_recalculo), None when nothing is due: a
+    running course stopping, an evaluation in force expiring (EXPIRED
+    trigger) or the scheduled review date, on a course that needs review,
+    and a discharge dated ahead. Without `review` (the lite mode) None: its
+    nightly run is enough. What new data changes (prescriptions, exams,
+    cultures, a discharge recorded late) is queued or swept, not due"""
+    if not review:
+        return None
+
+    reviewable = [c for c in ongoing if review_required(c, exceptions)]
+    moments = [course_stops_at(c) for c in ongoing]
+
+    for evaluation in evaluations:
+        if (
+            InfectionControlPendingTypeEnum.EXPIRED.value
+            in pending_triggers(evaluation)
+            and evaluation.valid_until is not None
+            and any(evaluation_matches_course(evaluation, c) for c in reviewable)
+        ):
+            moments.append(evaluation.valid_until)
+
+    if reviewable:
+        moments.append(next_review_date)
+
+    moments.append(discharge_date)
+
+    future = [m for m in moments if m is not None and m > now]
+    return min(future) if future else None
+
+
 def plan_rule(
     ongoing: list[Course],
     discharged: bool,
@@ -900,7 +961,13 @@ def apply_rule(
     now = admission_courses.now
     admission_number = admission.admission_number
     # as the record was, to tell what this run changed
-    effect = RuleEffect(status_before=admission.status)
+    effect = RuleEffect(
+        status_before=admission.status, due_before=admission.next_due_at
+    )
+    if admission.next_due_at is not None and admission.next_due_at <= now:
+        effect.due_lateness_seconds = round(
+            (now - admission.next_due_at).total_seconds()
+        )
     features_before = admission.features
     pointer_before = admission.id_last_prescription
     covered_before = latest_covered_day(admission.summary)
@@ -1046,6 +1113,22 @@ def apply_rule(
                 )
             )
         admission.recalculated_at = now
+        admission.next_due_at = next_due_at(
+            ongoing=admission_courses.ongoing,
+            evaluations=[
+                e for e in active_evaluations if e.id not in plan.close_evaluations
+            ],
+            next_review_date=admission.next_review_date,
+            now=now,
+            discharge_date=(
+                admission_courses.patient.dischargeDate
+                if admission_courses.patient is not None
+                else None
+            ),
+            exceptions=exceptions,
+            review=not lite,
+        )
+        effect.due_after = admission.next_due_at
         # what the infection control report reads of the admission
         effect.summary_written = infection_control_summary_service.update_summary(
             admission=admission,

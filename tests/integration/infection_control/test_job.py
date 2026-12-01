@@ -246,3 +246,41 @@ def test_job_logs_a_call_that_raises(infection_control, admission, caplog, monke
     assert log["outcome"] == "error"
     assert log["errorType"] == "ValueError"
     assert log["source"] == "full"
+
+
+def test_job_writes_when_the_rule_is_due_next(infection_control, admission, caplog):
+    """A run keeps when the rule next needs to run (the course stopping, at
+    the latest) and logs it"""
+    _prescribe_today(admission, job=False)
+
+    with caplog.at_level("WARNING"):
+        _sync(admission)
+
+    due = _record(admission)["dt_proximo_recalculo"]
+    assert due is not None and due > datetime.now()
+    [log] = _effect_logs(caplog, admission)
+    assert log["dueBefore"] is None
+    assert log["dueAfter"] == due.isoformat()
+    assert log["dueLatenessSeconds"] is None
+
+
+def test_job_logs_how_late_a_due_run_came(infection_control, admission, caplog):
+    """A run after the due moment logs how late it came"""
+    _prescribe_today(admission, job=False)
+    _sync(admission)
+    session.execute(
+        text(
+            "UPDATE demo.ci_atendimento SET dt_proximo_recalculo = :due "
+            "WHERE nratendimento = :admission"
+        ),
+        {"due": datetime.now() - timedelta(hours=1), "admission": admission},
+    )
+    session_commit()
+    caplog.clear()
+
+    with caplog.at_level("WARNING"):
+        _sync(admission)
+
+    [log] = _effect_logs(caplog, admission)
+    assert log["dueLatenessSeconds"] >= 3600
+    assert log["dueAfter"] > log["dueBefore"]
