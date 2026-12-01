@@ -19,7 +19,10 @@ alone. A schema with neither is skipped.
 Each call logs what the rule changed (infection_control_rule_effect: ids,
 counts and times only), with why it was called (`source`, sent by
 backend-private: full, lite, queue, ...) and what queued it, to measure how
-much of the job's work is useful.
+much of the job's work is useful. It is logged before the call's transaction
+commits, so `effective` tells what the rule wrote in it; a call that raises
+logs outcome "error" (and its error type) instead, and the commit failing
+after the log shows up as the call's own error in backend-private.
 """
 
 import json
@@ -99,11 +102,16 @@ def sync_followed_admission(
         )
     except OperationalError as e:
         if getattr(e.orig, "pgcode", None) != LOCK_NOT_AVAILABLE:
+            _logged("error", log, start, errorType=type(e).__name__)
             raise
 
         # held by a writer: it stays queued
         db.session.rollback()
         return _logged("skipped", log, start, skippedBy="locked")
+    except Exception as e:
+        # failed calls stay in the measurement
+        _logged("error", log, start, errorType=type(e).__name__)
+        raise
 
     if queued_at is not None:
         admission_queue_repository.dequeue(

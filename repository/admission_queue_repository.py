@@ -61,19 +61,6 @@ def enqueue(
     return db.session.execute(stmt).rowcount > 0
 
 
-def get_queued_at(queue: AdmissionQueueEnum, admission_number: int) -> datetime | None:
-    """When the admission was last queued for a consumer, None when it is not
-    queued"""
-    return (
-        db.session.query(AdmissionQueue.queued_at)
-        .filter(
-            AdmissionQueue.queue == queue.value,
-            AdmissionQueue.admission_number == admission_number,
-        )
-        .scalar()
-    )
-
-
 def get_queue_entry(queue: AdmissionQueueEnum, admission_number: int):
     """When the admission was last (queued_at) and first (created_at) queued
     for a consumer and what queued it (reasons), None when it is not queued"""

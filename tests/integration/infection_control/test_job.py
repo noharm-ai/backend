@@ -218,3 +218,31 @@ def test_job_logs_a_skipped_admission(infection_control, admission, caplog):
     assert log["skippedBy"] == "not_followed"
     assert log["source"] is None
     assert "effective" not in log
+
+
+def test_job_logs_a_call_that_raises(infection_control, admission, caplog, monkeypatch):
+    """A rule that raises still logs the call, as an error with its type"""
+    _prescribe_today(admission, job=False)
+
+    def fail(**kwargs):
+        """Stand in for a rule that raises"""
+        raise ValueError("boom")
+
+    monkeypatch.setattr(
+        infection_control_job_service.rule, "sync_admission_with_effect", fail
+    )
+
+    with caplog.at_level("WARNING"):
+        response = json.loads(
+            infection_control_sync(
+                {"schema": "demo", "admission_number": admission, "source": "full"},
+                None,
+            )
+        )
+    session_commit()
+
+    assert response["status"] != "success"
+    [log] = _effect_logs(caplog, admission)
+    assert log["outcome"] == "error"
+    assert log["errorType"] == "ValueError"
+    assert log["source"] == "full"
