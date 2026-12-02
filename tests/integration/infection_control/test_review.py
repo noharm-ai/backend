@@ -496,8 +496,15 @@ def test_review_rejects_admission_not_followed(
     assert _record(admission) is None
 
 
+@pytest.mark.parametrize(
+    "treatment_type",
+    [
+        AntimicrobialTreatmentTypeEnum.CULTURE_GUIDED.value,
+        AntimicrobialTreatmentTypeEnum.DIRECTED.value,
+    ],
+)
 def test_evaluation_records_treatment_type_and_focus(
-    client, infection_controller_headers, infection_control, admission
+    client, infection_controller_headers, infection_control, admission, treatment_type
 ):
     """Each evaluated drug keeps why it is given and its infection foci, sorted
     and without repeats"""
@@ -508,7 +515,7 @@ def test_evaluation_records_treatment_type_and_focus(
         infection_controller_headers,
         admission,
         evaluations=[ANTIMICROBIAL_DRUG],
-        treatment_type=AntimicrobialTreatmentTypeEnum.CULTURE_GUIDED.value,
+        treatment_type=treatment_type,
         infection_foci=[
             InfectionFocusEnum.URINARY.value,
             InfectionFocusEnum.ABDOMINAL.value,
@@ -518,16 +525,12 @@ def test_evaluation_records_treatment_type_and_focus(
 
     assert response.status_code == status.HTTP_200_OK, response.get_json()
     evaluation = response.get_json()["data"]["courses"][0]["evaluation"]
-    assert evaluation["treatmentType"] == (
-        AntimicrobialTreatmentTypeEnum.CULTURE_GUIDED.value
-    )
+    assert evaluation["treatmentType"] == treatment_type
     foci = [InfectionFocusEnum.URINARY.value, InfectionFocusEnum.ABDOMINAL.value]
     assert evaluation["infectionFoci"] == foci
 
     [record] = _evaluations(admission)
-    assert (
-        record["tp_tratamento"] == AntimicrobialTreatmentTypeEnum.CULTURE_GUIDED.value
-    )
+    assert record["tp_tratamento"] == treatment_type
     assert record["tp_focos_infeccao"] == foci
 
 
@@ -575,6 +578,10 @@ def test_prophylaxis_needs_no_focus(
         },
         {
             "treatment_type": AntimicrobialTreatmentTypeEnum.CULTURE_GUIDED.value,
+            "infection_foci": [],
+        },
+        {
+            "treatment_type": AntimicrobialTreatmentTypeEnum.DIRECTED.value,
             "infection_foci": [],
         },
         # every focus must be known
