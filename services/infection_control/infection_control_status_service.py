@@ -155,6 +155,78 @@ class RulePlan:
     status: InfectionControlStatusEnum = InfectionControlStatusEnum.CLOSED
 
 
+@dataclass
+class RuleEffect:
+    """What one run of the rule changed on an admission record. The scheduled
+    job logs it (infection_control_rule_effect) to measure how much of its
+    work is useful: `changed` only tells a status change"""
+
+    # pending reasons opened, by type name
+    opened: dict[str, int] = field(default_factory=dict)
+    # open culture reasons whose details a run refreshed
+    refreshed: int = 0
+    # pending reasons resolved, by resolution name
+    resolved: dict[str, int] = field(default_factory=dict)
+    closed_evaluations: int = 0
+    status_before: int | None = None
+    status_after: int | None = None
+    # the report summary was rewritten, and whether its latest covered day moved
+    summary_written: bool = False
+    covered_until_moved: bool = False
+    # the prescription-day the worklist shows (fkprescricao_ultima) moved
+    pointer_moved: bool = False
+    # what the worklist filters by (indicadores) changed
+    features_changed: bool = False
+
+    @property
+    def rule_changed(self) -> bool:
+        """Whether a reason, an evaluation or the status changed"""
+        return bool(
+            self.opened
+            or self.refreshed
+            or self.resolved
+            or self.closed_evaluations
+            or self.status_before != self.status_after
+        )
+
+    @property
+    def effective(self) -> bool:
+        """Whether the run wrote anything a user or the report reads"""
+        return (
+            self.rule_changed
+            or self.summary_written
+            or self.pointer_moved
+            or self.features_changed
+        )
+
+    def to_log(self) -> dict:
+        """The effect as the fields of the job's log event"""
+        return {
+            "effective": self.effective,
+            "ruleChanged": self.rule_changed,
+            "opened": self.opened,
+            "refreshed": self.refreshed,
+            "resolved": self.resolved,
+            "closedEvaluations": self.closed_evaluations,
+            "statusBefore": self.status_before,
+            "statusAfter": self.status_after,
+            "summaryWritten": self.summary_written,
+            "coveredUntilMoved": self.covered_until_moved,
+            "pointerMoved": self.pointer_moved,
+            "featuresChanged": self.features_changed,
+        }
+
+
+def latest_covered_day(summary: dict | None) -> str | None:
+    """The latest day any course of a report summary covered (ISO date)"""
+    days = [
+        c.get("coveredUntil")
+        for c in (summary or {}).get("courses") or []
+        if c.get("coveredUntil")
+    ]
+    return max(days) if days else None
+
+
 def course_drug(course: Course) -> int:
     """The drug of a course"""
     return course.items[0].id_drug
@@ -472,6 +544,29 @@ def sync_admission(
     admission is not followed and has nothing running. `lite` runs the rule
     of the lite mode (see apply_rule).
     """
+    admission, _ = sync_admission_with_effect(
+        admission_number=admission_number,
+        schema=schema,
+        origin=origin,
+        user_id=user_id,
+        now=now,
+        lock_timeout_ms=lock_timeout_ms,
+        lite=lite,
+    )
+    return admission
+
+
+def sync_admission_with_effect(
+    admission_number: int,
+    schema: str,
+    origin: InfectionControlOriginEnum,
+    user_id: int,
+    now: datetime | None = None,
+    lock_timeout_ms: int | None = None,
+    lite: bool = False,
+) -> tuple[InfectionControlAdmission | None, RuleEffect | None]:
+    """sync_admission, also returning what the rule changed (None when it
+    did not run: not followed and nothing running)"""
     now = now or datetime.now()
     admission_courses = load_courses(admission_number=admission_number, now=now)
 
@@ -480,7 +575,7 @@ def sync_admission(
     )
     if admission is None:
         if not admission_courses.ongoing:
-            return None
+            return None, None
 
         infection_control_repository.create_admission(
             admission_number=admission_number,
@@ -492,7 +587,7 @@ def sync_admission(
             admission_number=admission_number, lock_timeout_ms=lock_timeout_ms
         )
 
-    apply_rule(
+    effect = apply_rule(
         admission=admission,
         admission_courses=admission_courses,
         schema=schema,
@@ -501,7 +596,7 @@ def sync_admission(
         lite=lite,
     )
 
-    return admission
+    return admission, effect
 
 
 def course_reasons(
@@ -793,10 +888,10 @@ def apply_rule(
     origin: InfectionControlOriginEnum,
     user_id: int,
     lite: bool = False,
-):
+) -> RuleEffect:
     """Plan the rule for a locked admission record and write the plan: close
     evaluations, open and resolve pending reasons, set the status and keep
-    what the worklist filters by.
+    what the worklist filters by. Returns what it changed.
 
     `lite` (the lite mode, only the report's DOT/LOT) plans with nothing to
     review: no reason opens and the open ones are resolved, so the record is
@@ -804,6 +899,11 @@ def apply_rule(
     or last prescription-day (the worklist's), only what the summary needs"""
     now = admission_courses.now
     admission_number = admission.admission_number
+    # as the record was, to tell what this run changed
+    effect = RuleEffect(status_before=admission.status)
+    features_before = admission.features
+    pointer_before = admission.id_last_prescription
+    covered_before = latest_covered_day(admission.summary)
     # every evaluation, for the summary; the rule judges the ones in force
     evaluations = infection_control_repository.get_evaluations(
         admission_number=admission_number
@@ -859,6 +959,7 @@ def apply_rule(
         evaluation.closing_type = plan.closing_type.value
         evaluation.updated_at = now
         evaluation.updated_by = user_id
+    effect.closed_evaluations = len(plan.close_evaluations)
 
     open_by_evaluation = {(p.pending_type, p.id_evaluation): p for p in open_pendings}
     for pending in plan.open_pendings:
@@ -873,6 +974,9 @@ def apply_rule(
             id_evaluation=pending.get("id_evaluation"),
             details=pending.get("details"),
         )
+        if opened:
+            name = pending["pending_type"].name
+            effect.opened[name] = effect.opened.get(name, 0) + 1
         # an open culture reason names every culture released since its
         # evaluation, including the ones that came after it opened
         if (
@@ -885,6 +989,7 @@ def apply_rule(
             )
             if current is not None and current.details != pending.get("details"):
                 current.details = pending.get("details")
+                effect.refreshed += 1
 
     pendings_by_id = {p.id: p for p in open_pendings}
     for resolution, id_pending_list in plan.resolve_pendings.items():
@@ -895,6 +1000,8 @@ def apply_rule(
                 user_id=user_id,
                 now=now,
             )
+        if id_pending_list:
+            effect.resolved[resolution.name] = len(id_pending_list)
 
     if admission.status != plan.status.value:
         admission.status = plan.status.value
@@ -940,7 +1047,7 @@ def apply_rule(
             )
         admission.recalculated_at = now
         # what the infection control report reads of the admission
-        infection_control_summary_service.update_summary(
+        effect.summary_written = infection_control_summary_service.update_summary(
             admission=admission,
             admission_courses=admission_courses,
             status=plan.status,
@@ -950,6 +1057,12 @@ def apply_rule(
             review=not lite,
         )
     db.session.flush()
+
+    effect.status_after = admission.status
+    effect.features_changed = admission.features != features_before
+    effect.pointer_moved = admission.id_last_prescription != pointer_before
+    effect.covered_until_moved = latest_covered_day(admission.summary) != covered_before
+    return effect
 
 
 def follow_from_prescalc(

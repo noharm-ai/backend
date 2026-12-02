@@ -13,7 +13,8 @@ admission:
   that queued it). Each consumer keeps out the changes it has nothing to do
   for: first from the change alone (relevant, no database), then reading the
   admission if it needs to (wants);
-* the consumer reads when the admission was queued (get_queued_at) before
+* the consumer reads when the admission was queued (get_queue_entry, which
+  also gives when it was first queued and why) before
   reading its data, and dequeues it in the same transaction as its work only
   if that did not change (dequeue): queued again meanwhile, the change may have
   come after its reads, so it stays for the next run.

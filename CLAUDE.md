@@ -35,7 +35,7 @@ Most queries need this context; be explicit about schema names when joining acro
 def some_service_function(user_permissions: list[Permission]):
     # user_permissions is injected only when the function declares it
 ```
-The `Permission` enum is in `security/permission.py`, the permissions of each role in `security/role.py`. Every service function a route calls needs `@has_permission`: `@api_endpoint` answers 401 when no permission check ran.
+The `Permission` enum is in `security/permission.py`, the permissions of each role in `security/role.py`. Every service function a route calls needs `@has_permission`: `@api_endpoint` answers 401 when no permission check ran. The one exception is a route for someone who has no login (prefix `/public/`): it uses `@public_endpoint` (`decorators/public_endpoint_decorator.py`) instead of `@api_endpoint`, and the service functions it calls carry no `@has_permission` — what the route receives (a token, a printed code) is its only credential, and the service answers for what that opens and nothing else.
 
 ### Feature Flags
 
@@ -142,6 +142,7 @@ Each area below has rules that are easy to break from a distance. **Before chang
 - **Admission queues** (`admission_queue_service`, `fila_atendimento`) → [`docs/agents/admission-queues.md`](docs/agents/admission-queues.md). ⚠ backend-private writes the infection control queue and runs the consumers' jobs
 - **Prescalc automatic check** (`prescription_agg_service`, features `AUTOMATIC_CHECK_*`) → [`docs/agents/prescalc-automatic-check.md`](docs/agents/prescalc-automatic-check.md)
 - **Static check** (`POST /static/prescriptions/status`, `prescription_check_service.static_check`: a service integrator checks as an origin user, or as itself without one) → [`docs/agents/static-check.md`](docs/agents/static-check.md)
+- **Getname validation** (public `/public/getname-validation/<token>`, `getname_validation_service`: the page a hospital opens, without login, to test its getname from the browser) → [`docs/agents/getname-validation.md`](docs/agents/getname-validation.md). ⚠ The link and result rows in `public.schema_config_audit` are a contract with **admin** (it writes the link, reads the results); the page is the frontend's `/validar-getname/:token`
 - **Prescription test cases** (`POST /prescriptions/test-case`, maintainers, test schema only) → [`docs/agents/prescription-test-cases.md`](docs/agents/prescription-test-cases.md). Never name a schema in the code
 - **Drug substance, unit conversion and score config** → [`docs/agents/drug-config.md`](docs/agents/drug-config.md). ⚠ Persisted by **backend-private** (called through Lambda): only validate here, don't re-implement its writes, and never calculate max dose here
 

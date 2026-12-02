@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import and_, desc, func, literal, nullsfirst, or_, text
+from sqlalchemy import and_, desc, func, literal, nullsfirst, select, text, union_all
 
 from decorators.has_permission_decorator import Permission, has_permission
 from exception.validation_error import ValidationError
@@ -56,6 +56,8 @@ def search(search_key: int, user_permissions: list[Permission]):
         Permission.READ_PRESCRIPTION in user_permissions
         or Permission.READ_DISCHARGE_SUMMARY in user_permissions
     ):
+        candidate_ids = _search_candidate_ids(search_key=search_key)
+
         q_presc_admission = (
             db.session.query(
                 Prescription,
@@ -67,6 +69,12 @@ def search(search_key: int, user_permissions: list[Permission]):
                 .over(order_by=desc(Prescription.date))
                 .label("priority"),
             )
+            # the prescription with that id, or the admission's newest in-effect
+            # aggregated ones: each arm is looked up apart (see _search_candidate_ids)
+            .join(
+                candidate_ids,
+                candidate_ids.c.id == Prescription.id,
+            )
             .outerjoin(Patient, Patient.admissionNumber == Prescription.admissionNumber)
             .outerjoin(
                 Department,
@@ -74,16 +82,6 @@ def search(search_key: int, user_permissions: list[Permission]):
                     Department.id == Prescription.idDepartment,
                     Department.idHospital == Prescription.idHospital,
                 ),
-            )
-            .filter(
-                or_(
-                    Prescription.id == search_key,
-                    and_(
-                        Prescription.admissionNumber == search_key,
-                        func.date(Prescription.date) <= date.today(),
-                        Prescription.agg == True,
-                    ),
-                )
             )
             .order_by(desc(Prescription.date))
             .limit(5)
@@ -174,6 +172,31 @@ def search(search_key: int, user_permissions: list[Permission]):
             )
 
     return result_list
+
+
+def _search_candidate_ids(search_key: int):
+    """Ids the fast search may list: the prescription with that id, and the
+    admission's 5 newest aggregated prescriptions already in effect.
+
+    Each arm is its own index lookup (the primary key, the admission index).
+    Written as one OR, no index serves both, and the planner walks the date
+    index backwards filtering row by row until it finds 5 matches: seconds on
+    a long admission. The admission arm leaves out the id of the first arm, so
+    a prescription matching both (its id is its own admission number) comes
+    once; the caller still orders by date and keeps 5."""
+    by_id = select(Prescription.id).where(Prescription.id == search_key)
+
+    by_admission = (
+        select(Prescription.id)
+        .where(Prescription.admissionNumber == search_key)
+        .where(func.date(Prescription.date) <= date.today())
+        .where(Prescription.agg == True)
+        .where(Prescription.id != search_key)
+        .order_by(desc(Prescription.date))
+        .limit(5)
+    )
+
+    return union_all(by_id, by_admission).subquery("search_candidate")
 
 
 @has_permission(Permission.READ_PRESCRIPTION)

@@ -1,0 +1,56 @@
+"""Decorator for the few endpoints reachable without authentication"""
+
+from functools import wraps
+
+from pydantic import ValidationError as PydanticValidationError
+
+from exception.validation_error import ValidationError
+from models.main import db
+from utils import logger, sessionutils, status
+
+
+def public_endpoint(f):
+    """PUBLIC - no authentication: what the route receives (a token in the
+    path, a printed code) is its only credential.
+
+    @api_endpoint has no public mode: it always verifies a JWT, sets the
+    schema of the logged user and demands that a permission check ran. A route
+    for someone who has no login uses this instead, under the /public/ prefix,
+    which keeps "what is reachable anonymously" a one-line grep. The services
+    it calls carry no @has_permission (there is no user to check): they answer
+    for what the credential opens, and for nothing else.
+    """
+
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        """Answer with the endpoint's result, or with the error it raised"""
+        try:
+            result = f(*args, **kwargs)
+        except ValidationError as e:
+            _discard_session()
+            return {"status": "error", "message": str(e), "code": e.code}, e.httpStatus
+        except PydanticValidationError:
+            _discard_session()
+            return {
+                "status": "error",
+                "message": "Parâmetros inválidos",
+            }, status.HTTP_400_BAD_REQUEST
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            _discard_session()
+            logger.backend_logger.exception(str(e))
+            return {
+                "status": "error",
+                "message": "Ocorreu um erro inesperado",
+            }, status.HTTP_500_INTERNAL_SERVER_ERROR
+
+        # commits and, on an endpoint anyone can hit, closes and removes the session
+        return sessionutils.tryCommit(db, result)
+
+    return decorated
+
+
+def _discard_session():
+    """Roll back and release the session of a request that failed"""
+    db.session.rollback()
+    db.session.close()
+    db.session.remove()
