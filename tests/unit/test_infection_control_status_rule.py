@@ -860,3 +860,67 @@ class TestParseReviewExceptions:
 
         assert data.substances == [5]
         assert data.drugs == [1]
+
+
+class TestRuleEffect:
+    """What a run changed, as the scheduled job logs it"""
+
+    def test_nothing_changed_is_not_effective(self):
+        """Same status, nothing opened, resolved or written"""
+        effect = rule.RuleEffect(status_before=2, status_after=2)
+
+        assert not effect.rule_changed
+        assert not effect.effective
+        assert effect.to_log()["effective"] is False
+
+    def test_status_change_is_a_rule_change(self):
+        """A status change counts even with no reason touched"""
+        effect = rule.RuleEffect(status_before=1, status_after=3)
+
+        assert effect.rule_changed
+        assert effect.effective
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"opened": {"NO_EVALUATION": 1}},
+            {"refreshed": 1},
+            {"resolved": {"REVIEW_SAVED": 2}},
+            {"closed_evaluations": 1},
+        ],
+    )
+    def test_reasons_and_evaluations_are_rule_changes(self, changes):
+        """Opening, refreshing or resolving a reason, or closing an evaluation"""
+        effect = rule.RuleEffect(status_before=1, status_after=1, **changes)
+
+        assert effect.rule_changed
+        assert effect.effective
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"summary_written": True},
+            {"pointer_moved": True},
+            {"features_changed": True},
+        ],
+    )
+    def test_writes_outside_the_rule_are_effective(self, changes):
+        """The summary, the worklist's pointer or filters: effective, not a rule change"""
+        effect = rule.RuleEffect(status_before=2, status_after=2, **changes)
+
+        assert not effect.rule_changed
+        assert effect.effective
+
+    def test_latest_covered_day(self):
+        """The latest coveredUntil of the summary's courses, None without any"""
+        summary = {
+            "courses": [
+                {"coveredUntil": "2026-11-28"},
+                {"coveredUntil": "2026-11-30"},
+                {"coveredUntil": None},
+            ]
+        }
+
+        assert rule.latest_covered_day(summary) == "2026-11-30"
+        assert rule.latest_covered_day({"courses": []}) is None
+        assert rule.latest_covered_day(None) is None

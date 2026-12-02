@@ -3,13 +3,17 @@
 time"""
 
 import json
+from datetime import datetime, timedelta
+
+from sqlalchemy import text
 
 from models.main import db
 from services.infection_control import infection_control_job_service
 from static import infection_control_sync
-from tests.conftest import session_commit
+from tests.conftest import session, session_commit
 from tests.integration.infection_control.helpers import (
     CLOSED,
+    INFECTION_CONTROL_QUEUE,
     NO_EVALUATION,
     PENDING,
     _hold_record,
@@ -21,13 +25,12 @@ from tests.integration.infection_control.helpers import (
 from utils.static_context import static_user_context
 
 
-def _sync(admission_number):
+def _sync(admission_number, source=None):
     """Call the job entry for one admission, as backend-private does"""
-    response = json.loads(
-        infection_control_sync(
-            {"schema": "demo", "admission_number": admission_number}, None
-        )
-    )
+    event = {"schema": "demo", "admission_number": admission_number}
+    if source is not None:
+        event["source"] = source
+    response = json.loads(infection_control_sync(event, None))
     session_commit()
 
     assert response["status"] == "success", response
@@ -94,3 +97,152 @@ def test_job_rejects_unknown_schema(infection_control, admission):
 
     assert response["status"] == "error"
     assert response["message"] == "Schema Inexistente"
+
+
+def _effect_logs(caplog, admission_number):
+    """The effect events the job entry logged for the admission"""
+    logs = []
+    for record in caplog.records:
+        try:
+            data = json.loads(record.getMessage())
+        except ValueError:
+            continue
+        if (
+            isinstance(data, dict)
+            and data.get("event") == "infection_control_rule_effect"
+            and data.get("admissionNumber") == admission_number
+        ):
+            logs.append(data)
+    return logs
+
+
+def test_job_logs_what_the_rule_changed(infection_control, admission, caplog):
+    """A call that opens a reason without changing the status is effective,
+    though its outcome is only processed"""
+    _prescribe_today(admission, job=False)
+
+    with caplog.at_level("WARNING"):
+        assert _sync(admission, source="full") == "processed"
+
+    [log] = _effect_logs(caplog, admission)
+    assert log["source"] == "full"
+    assert log["mode"] == "FULL"
+    assert log["outcome"] == "processed"
+    assert log["effective"] is True
+    assert log["ruleChanged"] is True
+    assert log["opened"] == {"NO_EVALUATION": 1}
+    assert log["statusBefore"] == PENDING
+    assert log["statusAfter"] == PENDING
+    assert log["summaryWritten"] is True
+    assert log["durationMs"] >= 0
+
+
+def test_job_logs_a_run_that_changes_nothing(infection_control, admission, caplog):
+    """Running again on the same day writes nothing: not effective"""
+    _prescribe_today(admission, job=False)
+    _sync(admission)
+    caplog.clear()
+
+    with caplog.at_level("WARNING"):
+        assert _sync(admission, source="full") == "processed"
+
+    [log] = _effect_logs(caplog, admission)
+    assert log["effective"] is False
+    assert log["ruleChanged"] is False
+    assert log["opened"] == {}
+    assert log["resolved"] == {}
+    assert log["summaryWritten"] is False
+    assert log["coveredUntilMoved"] is False
+
+
+def test_job_logs_resolved_reasons_and_closed_status(
+    infection_control, admission, caplog
+):
+    """A stopped drug resolves its reasons and closes the record"""
+    id_prescription = _prescribe_today(admission)
+    _suspend(id_prescription)
+
+    with caplog.at_level("WARNING"):
+        assert _sync(admission) == "changed"
+
+    [log] = _effect_logs(caplog, admission)
+    assert log["source"] is None
+    assert log["statusBefore"] == PENDING
+    assert log["statusAfter"] == CLOSED
+    assert sum(log["resolved"].values()) >= 1
+    assert log["effective"] is True
+
+
+def test_job_logs_what_queued_the_admission(infection_control, admission, caplog):
+    """A queued admission logs the queue's reasons and how long it waited
+    since first queued"""
+    _prescribe_today(admission, job=False)
+    first_queued = datetime.now() - timedelta(minutes=10)
+    session.execute(
+        text("DELETE FROM demo.fila_atendimento WHERE nratendimento = :admission"),
+        {"admission": admission},
+    )
+    session.execute(
+        text(
+            "INSERT INTO demo.fila_atendimento "
+            "(tp_fila, nratendimento, dt_fila, motivos, created_at) "
+            "VALUES (:queue, :admission, :queued_at, :reasons, :created_at)"
+        ),
+        {
+            "queue": INFECTION_CONTROL_QUEUE,
+            "admission": admission,
+            "queued_at": datetime.now(),
+            "reasons": ["prescalc", "exams_cache"],
+            "created_at": first_queued,
+        },
+    )
+    session_commit()
+
+    with caplog.at_level("WARNING"):
+        _sync(admission, source="queue")
+
+    [log] = _effect_logs(caplog, admission)
+    assert log["source"] == "queue"
+    assert log["queueReasons"] == ["prescalc", "exams_cache"]
+    assert log["queueWaitSeconds"] >= 600
+
+
+def test_job_logs_a_skipped_admission(infection_control, admission, caplog):
+    """An admission not followed logs why it was skipped, and a source that
+    is not text is left out"""
+    with caplog.at_level("WARNING"):
+        assert _sync(admission, source=123) == "skipped"
+
+    [log] = _effect_logs(caplog, admission)
+    assert log["outcome"] == "skipped"
+    assert log["skippedBy"] == "not_followed"
+    assert log["source"] is None
+    assert "effective" not in log
+
+
+def test_job_logs_a_call_that_raises(infection_control, admission, caplog, monkeypatch):
+    """A rule that raises still logs the call, as an error with its type"""
+    _prescribe_today(admission, job=False)
+
+    def fail(**kwargs):
+        """Stand in for a rule that raises"""
+        raise ValueError("boom")
+
+    monkeypatch.setattr(
+        infection_control_job_service.rule, "sync_admission_with_effect", fail
+    )
+
+    with caplog.at_level("WARNING"):
+        response = json.loads(
+            infection_control_sync(
+                {"schema": "demo", "admission_number": admission, "source": "full"},
+                None,
+            )
+        )
+    session_commit()
+
+    assert response["status"] != "success"
+    [log] = _effect_logs(caplog, admission)
+    assert log["outcome"] == "error"
+    assert log["errorType"] == "ValueError"
+    assert log["source"] == "full"
