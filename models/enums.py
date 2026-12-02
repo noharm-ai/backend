@@ -603,6 +603,8 @@ class AntimicrobialTreatmentTypeEnum(Enum):
     SURGICAL_PROPHYLAXIS = 3
     # to prevent an infection outside surgery (e.g. neutropenia, exposure)
     MEDICAL_PROPHYLAXIS = 4
+    # directed at the known or most likely agent of the infection
+    DIRECTED = 5
 
     @classmethod
     def prophylaxis(cls) -> set[int]:
