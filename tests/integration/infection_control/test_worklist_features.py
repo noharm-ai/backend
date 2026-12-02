@@ -2,8 +2,8 @@
 
 The rule (job, review save, manual follow, backfill) keeps on ci_atendimento
 what it saw running (indicadores): the worklist filters by antimicrobial,
-substance, AWaRe level, treatment days and non-conformity from it, without
-joining the prescriptions of every admission.
+substance, AWaRe level, treatment days, non-conformity and a course still
+prescribed from it, without joining the prescriptions of every admission.
 """
 
 from datetime import datetime, timedelta
@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import text
 
+from models.enums import MemoryEnum
 from tests.conftest import session, session_commit
 from tests.integration.infection_control.helpers import (
     ANTIMICROBIAL_DRUG,
@@ -324,3 +325,104 @@ def test_worklist_filters_by_non_conformity(
     assert response.status_code == status.HTTP_200_OK, response.get_json()
 
     assert listed([REVISED]) == []
+
+
+REVIEW_EXCEPTIONS = (
+    MemoryEnum.INFECTION_CONTROL_REVIEW_EXCEPTIONS.value,
+    MemoryEnum.INFECTION_CONTROL_REVIEW_EXCEPTIONS_PREVIOUS.value,
+)
+
+
+@pytest.fixture
+def no_review_exceptions():
+    """No review exceptions before and after the test"""
+
+    def delete():
+        session.execute(
+            text("DELETE FROM demo.memoria WHERE tipo IN :kinds").bindparams(
+                kinds=REVIEW_EXCEPTIONS
+            ),
+        )
+        session_commit()
+
+    delete()
+    yield
+    delete()
+
+
+def _prescribe_ended(admission_number, hours_ago=10):
+    """A course whose last order ended hours ago: still running for the gap
+    tolerance (36h), no longer prescribed"""
+    _prescribe(
+        admission_number,
+        datetime.now() - timedelta(days=2),
+        datetime.now() - timedelta(hours=hours_ago),
+    )
+    _run_job(admission_number)
+
+
+def test_worklist_filters_by_active_course(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_antimicrobial,
+):
+    """A course within the gap tolerance keeps the record pending but is not
+    an active course; any antimicrobial still prescribed is"""
+    _prescribe_ended(admission)
+
+    def listed(**filters):
+        return _listed(client, infection_controller_headers, admission, **filters)
+
+    assert listed() == [admission]
+    assert listed(activeCourse=True) == []
+
+    # another antimicrobial, whichever it is, still prescribed
+    _prescribe_today(admission, drugs=(OTHER_DRUG,))
+
+    assert listed(activeCourse=True) == [admission]
+
+
+def test_active_course_counts_only_courses_that_need_review(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_antimicrobial,
+    no_review_exceptions,
+):
+    """A course exempt from review doesn't make the record active"""
+    _prescribe_ended(admission)
+    response = client.put(
+        "/infection-control/review-exceptions",
+        json={"substances": [], "drugs": [OTHER_DRUG]},
+        headers=infection_controller_headers,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    _prescribe_today(admission, drugs=(OTHER_DRUG,))
+
+    assert _listed(
+        client, infection_controller_headers, admission, activeCourse=True
+    ) == []
+
+
+def test_active_course_without_an_end_kept(
+    client, infection_controller_headers, infection_control, admission
+):
+    """A course kept before its end was stored counts as active until the
+    rule runs on it again"""
+    _prescribe_ended(admission)
+    session.execute(
+        text(
+            "UPDATE demo.ci_atendimento SET indicadores = jsonb_set("
+            "indicadores, '{courses,0}', (indicadores->'courses'->0) - 'end') "
+            "WHERE nratendimento = :admission"
+        ),
+        {"admission": admission},
+    )
+    session_commit()
+
+    assert _listed(
+        client, infection_controller_headers, admission, activeCourse=True
+    ) == [admission]

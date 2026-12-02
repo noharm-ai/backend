@@ -109,6 +109,10 @@ class InfectionControlListRequest(BaseModel):
     awareLevels: list[int] = []
     # admissions with an evaluation in force judged non conforming
     nonConforming: bool = False
+    # admissions with an antimicrobial still prescribed, whichever it is, that
+    # needs review: leaves out the ones only within the gap tolerance after
+    # their last order ended
+    activeCourse: bool = False
     # also the admissions running only antimicrobials that need no review (the
     # schema's review exceptions): hidden unless asked, or asked by number
     includeNotRequired: bool = False
