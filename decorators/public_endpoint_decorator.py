@@ -2,11 +2,23 @@
 
 from functools import wraps
 
+from flask import request
 from pydantic import ValidationError as PydanticValidationError
 
 from exception.validation_error import ValidationError
 from models.main import db
 from utils import logger, sessionutils, status
+
+# The header that carries the token of a public page's link. The page reads the
+# token from the fragment of its address (``#<token>``), which the browser never
+# sends anywhere, and the API receives it here instead of in the path: a path
+# ends up in access logs and in browser telemetry (CloudWatch RUM).
+LINK_TOKEN_HEADER = "X-Link-Token"
+
+
+def link_token() -> str:
+    """The link token of a public request ('' when the header is missing)"""
+    return request.headers.get(LINK_TOKEN_HEADER, "")
 
 
 def public_endpoint(f):

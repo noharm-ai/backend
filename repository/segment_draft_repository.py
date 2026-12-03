@@ -12,6 +12,8 @@ from models.segment import Hospital, Segment
 
 ACTION_LINK = "create_segment_draft_link"
 ACTION_DRAFT = "segment_draft"
+# written by the admin project: cancels the schema's link (a new link does too)
+ACTION_REVOKE = "revoke_segment_draft_link"
 # written by the admin project: they close the pending draft of a schema
 ACTION_APPLY = "apply_segment_draft"
 ACTION_DISCARD = "discard_segment_draft"
@@ -57,6 +59,24 @@ def get_link(id_link: int) -> SchemaConfigAudit | None:
         return None
 
     return link
+
+
+def is_superseded(link: SchemaConfigAudit) -> bool:
+    """Whether a newer link or a revocation of the link's schema was written
+    after it: a schema has at most one live link, the newest one"""
+    return (
+        db.session.query(SchemaConfigAudit.id)
+        .filter(
+            SchemaConfigAudit.schemaName == link.schemaName,
+            SchemaConfigAudit.auditType == _TYPE,
+            SchemaConfigAudit.id > link.id,
+            SchemaConfigAudit.extra["action"]
+            .as_string()
+            .in_([ACTION_LINK, ACTION_REVOKE]),
+        )
+        .first()
+        is not None
+    )
 
 
 def count_drafts(link: SchemaConfigAudit) -> int:
@@ -127,9 +147,7 @@ def _in_schema(query, schema: str):
 
 def list_hospitals(schema: str) -> list[Hospital]:
     """The hospitals of a schema"""
-    return _in_schema(
-        db.session.query(Hospital).order_by(Hospital.name), schema
-    ).all()
+    return _in_schema(db.session.query(Hospital).order_by(Hospital.name), schema).all()
 
 
 def list_departments(schema: str) -> list[Department]:

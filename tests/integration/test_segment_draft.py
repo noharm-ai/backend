@@ -1,5 +1,6 @@
 """Integration tests for the public segment draft page endpoints
-(``/public/segment-draft/<token>``, docs/agents/segment-draft.md).
+(``/public/segment-draft``, token in the ``X-Link-Token`` header,
+docs/agents/segment-draft.md).
 
 The link, apply and discard rows are written by the admin project in
 ``public.schema_config_audit``: ``_create_link`` and ``_close`` write them the
@@ -78,6 +79,13 @@ def _create_link(
     return f"{id_link}-{secret}"
 
 
+def _revoke(token: str) -> int:
+    """Revoke the schema's link, as the admin project does"""
+    return _insert(
+        {"action": "revoke_segment_draft_link", "link_id": int(token.split("-")[0])}
+    )
+
+
 def _close(action: str, id_draft: int) -> int:
     """Apply or discard a draft, as the admin project does"""
     return _insert({"action": action, "draft_id": id_draft})
@@ -129,12 +137,14 @@ def _payload(base: int | None = None, **changes) -> dict:
 
 def _get(client, token: str):
     """GET the page's data"""
-    return client.get(f"/public/segment-draft/{token}")
+    return client.get("/public/segment-draft", headers={"X-Link-Token": token})
 
 
 def _save(client, token: str, payload) -> object:
     """POST a draft"""
-    return client.post(f"/public/segment-draft/{token}", json=payload)
+    return client.post(
+        "/public/segment-draft", json=payload, headers={"X-Link-Token": token}
+    )
 
 
 @pytest.mark.parametrize(
@@ -196,7 +206,9 @@ def test_link_of_another_kind_is_not_a_draft_link(client, draft_setup):
         assert response.get_json()["data"] == {"valid": False, "reason": None}
     finally:
         session.execute(
-            text("DELETE FROM public.schema_config_audit WHERE idschema_config_audit = :id"),
+            text(
+                "DELETE FROM public.schema_config_audit WHERE idschema_config_audit = :id"
+            ),
             {"id": id_row},
         )
         session_commit()
@@ -211,6 +223,80 @@ def test_expired_link(client, draft_setup):
         "reason": "expired",
     }
     response = _save(client, token, _payload())
+    assert response.status_code == 401
+    assert _drafts() == []
+
+
+def test_missing_token_is_not_valid(client, draft_setup):
+    """No header: an invalid link, and nothing is saved"""
+    _create_link()
+
+    response = client.get("/public/segment-draft")
+    assert response.status_code == 200
+    assert response.get_json()["data"] == {"valid": False, "reason": None}
+    assert client.post("/public/segment-draft", json=_payload()).status_code == 401
+    assert _drafts() == []
+
+
+def test_token_in_the_path_is_not_served(client, draft_setup):
+    """The token never travels in the path (access logs, browser telemetry):
+    no route takes it there (the app answers an unknown route as an error)"""
+    token = _create_link()
+
+    assert client.get(f"/public/segment-draft/{token}").status_code != 200
+    response = client.post(f"/public/segment-draft/{token}", json=_payload())
+    assert response.status_code != 200
+    assert _drafts() == []
+
+
+def test_revoked_link(client, draft_setup):
+    """A link the admin revoked opens nothing and saves nothing, and says why
+    only to who holds the secret"""
+    token = _create_link()
+    _revoke(token)
+
+    assert _get(client, token).get_json()["data"] == {
+        "valid": False,
+        "reason": "revoked",
+    }
+    id_link = token.split("-")[0]
+    assert _get(client, f"{id_link}-{'0' * 48}").get_json()["data"] == {
+        "valid": False,
+        "reason": None,
+    }
+    assert _save(client, token, _payload()).status_code == 401
+    assert _drafts() == []
+
+
+def test_a_new_link_revokes_the_previous_one(client, draft_setup):
+    """A schema has one live link: the newest"""
+    old = _create_link()
+    new = _create_link(secret="ab" * 24)
+
+    assert _get(client, old).get_json()["data"]["reason"] == "revoked"
+    assert _get(client, new).get_json()["data"]["valid"] is True
+    assert _save(client, old, _payload()).status_code == 401
+    assert _save(client, new, _payload()).status_code == 200
+
+
+def test_a_link_revoked_while_a_save_waits_saves_nothing(client, draft_setup):
+    """The revocation lands after the link was checked but before the schema
+    lock was taken (admin revokes under that lock): the save is refused"""
+    token = _create_link()
+    lock_schema = segment_draft_service.segment_draft_repository.lock_schema
+
+    def revoke_then_lock(schema: str):
+        """Admin revokes while this save is between its two locks"""
+        _revoke(token)
+        lock_schema(schema=schema)
+
+    with patch.object(
+        segment_draft_service.segment_draft_repository,
+        "lock_schema",
+        side_effect=revoke_then_lock,
+    ):
+        response = _save(client, token, _payload())
+
     assert response.status_code == 401
     assert _drafts() == []
 
@@ -268,7 +354,9 @@ def test_save_writes_a_draft_row(client, draft_setup):
     with names normalized; nothing of segmento/segmentosetor changes"""
     token = _create_link()
     before = session.execute(
-        text("SELECT idsegmento, fkhospital, fksetor FROM demo.segmentosetor ORDER BY 3")
+        text(
+            "SELECT idsegmento, fkhospital, fksetor FROM demo.segmentosetor ORDER BY 3"
+        )
     ).all()
 
     response = _save(client, token, _payload())
@@ -292,7 +380,9 @@ def test_save_writes_a_draft_row(client, draft_setup):
     assert {"idHospital": 1, "idDepartment": 7, "segment": None} in extra["assignments"]
     assert extra["note"] == "Neonatal ainda em discussão"
     after = session.execute(
-        text("SELECT idsegmento, fkhospital, fksetor FROM demo.segmentosetor ORDER BY 3")
+        text(
+            "SELECT idsegmento, fkhospital, fksetor FROM demo.segmentosetor ORDER BY 3"
+        )
     ).all()
     session_commit()
     assert after == before
@@ -308,7 +398,11 @@ def test_get_starts_from_the_pending_draft(client, draft_setup):
     assert data["saves"] == 1
     assert data["draft"]["id"] == id_draft
     assert data["draft"]["savedAt"]
-    assert data["draft"]["segments"][1] == {"key": "n1", "id": None, "name": "Pediatria"}
+    assert data["draft"]["segments"][1] == {
+        "key": "n1",
+        "id": None,
+        "name": "Pediatria",
+    }
     assert data["draft"]["note"] == "Neonatal ainda em discussão"
 
 
@@ -345,7 +439,7 @@ def test_applied_or_discarded_draft_is_no_longer_pending(client, draft_setup, ac
 
 
 def test_save_on_a_draft_never_seen_is_refused(client, draft_setup):
-    """Two people with links of the same schema: the second save that did not
+    """Two people with the link of the schema: the second save that did not
     start from the first one is refused, nothing saved"""
     token = _create_link()
     first = _save(client, token, _payload())
@@ -437,7 +531,9 @@ def test_draft_the_schema_refutes_is_not_saved(client, draft_setup, changes):
         {"segments": [{"key": "n1", "id": None, "name": "x" * 251}], "assignments": []},
         {"segments": [], "assignments": [{"idHospital": "a", "idDepartment": 1}]},
         {
-            "segments": [{"key": f"n{i}", "id": None, "name": f"S{i}"} for i in range(101)],
+            "segments": [
+                {"key": f"n{i}", "id": None, "name": f"S{i}"} for i in range(101)
+            ],
             "assignments": [],
         },
     ],
@@ -446,7 +542,7 @@ def test_malformed_draft_is_refused(client, draft_setup, payload):
     """What the request model refuses: 400, never a crash"""
     token = _create_link()
 
-    response = client.post(f"/public/segment-draft/{token}", json=payload)
+    response = _save(client, token, payload)
 
     assert response.status_code == 400
     assert _drafts() == []

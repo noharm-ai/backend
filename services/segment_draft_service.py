@@ -61,8 +61,8 @@ def _expires_at(link: SchemaConfigAudit) -> datetime | None:
 def _resolve_link(
     token: str, lock: bool = False
 ) -> tuple[SchemaConfigAudit | None, str | None]:
-    """The link a token opens, or why it opens none (``expired`` and
-    ``exhausted`` are told apart only to who holds the right secret)."""
+    """The link a token opens, or why it opens none (``expired``, ``revoked``
+    and ``exhausted`` are told apart only to who holds the right secret)."""
     parsed = _parse_token(token)
     if parsed is None:
         return None, None
@@ -78,14 +78,24 @@ def _resolve_link(
     if not hmac.compare_digest(secret_hash, str(link.extra.get("token_hash", ""))):
         return None, None
 
+    reason = _dead_reason(link)
+    return (None, reason) if reason else (link, None)
+
+
+def _dead_reason(link: SchemaConfigAudit) -> str | None:
+    """Why a link (of the right secret) no longer opens the page, or None"""
     expires_at = _expires_at(link)
     if expires_at is None or expires_at <= datetime.now(tz=timezone.utc):
-        return None, "expired"
+        return "expired"
+
+    # a schema has one live link: a newer link, or a revocation, kills it
+    if segment_draft_repository.is_superseded(link):
+        return "revoked"
 
     if segment_draft_repository.count_drafts(link) >= MAX_SAVES:
-        return None, "exhausted"
+        return "exhausted"
 
-    return link, None
+    return None
 
 
 def _require_link(token: str, lock: bool = False) -> SchemaConfigAudit:
@@ -129,9 +139,9 @@ def _draft_view(
     assignments = [
         dict(
             assignment,
-            segment=assignment.get("segment")
-            if assignment.get("segment") in keys
-            else None,
+            segment=(
+                assignment.get("segment") if assignment.get("segment") in keys else None
+            ),
         )
         for assignment in extra.get("assignments") or []
         if isinstance(assignment, dict)
@@ -271,6 +281,14 @@ def save_draft(token: str, request_data: SegmentDraftSaveRequest) -> dict:
     schema = link.schemaName
 
     segment_draft_repository.lock_schema(schema=schema)
+    # admin revokes (and creates links) under this same lock: once it is held,
+    # a link revoked meanwhile saves nothing
+    if segment_draft_repository.is_superseded(link):
+        raise ValidationError(
+            "Link de configuração de segmentos inválido ou expirado",
+            "errors.unauthorizedUser",
+            status.HTTP_401_UNAUTHORIZED,
+        )
     pending = segment_draft_repository.get_pending_draft(schema=schema)
     if (pending.id if pending else None) != request_data.baseDraftId:
         raise ValidationError(
