@@ -117,8 +117,8 @@ def _payload(base: int | None = None, **changes) -> dict:
     payload = {
         "baseDraftId": base,
         "segments": [
-            {"key": "s1", "id": 1, "name": "  UTI   Adulto "},
-            {"key": "n1", "id": None, "name": "Pediatria"},
+            {"key": "s1", "id": 1, "name": "  Adulto   Crítico "},
+            {"key": "n1", "id": None, "name": "Pediátrico"},
         ],
         "assignments": [
             {
@@ -380,8 +380,8 @@ def test_save_writes_a_draft_row(client, draft_setup):
     assert extra["link_id"] == int(token.split("-")[0])
     assert extra["version"] == 1
     assert extra["segments"] == [
-        {"key": "s1", "id": 1, "name": "UTI Adulto"},
-        {"key": "n1", "id": None, "name": "Pediatria"},
+        {"key": "s1", "id": 1, "name": "Adulto Crítico"},
+        {"key": "n1", "id": None, "name": "Pediátrico"},
     ]
     assert len(extra["assignments"]) == 9
     assert {"idHospital": 1, "idDepartment": 7, "segment": None} in extra["assignments"]
@@ -408,7 +408,7 @@ def test_get_starts_from_the_pending_draft(client, draft_setup):
     assert data["draft"]["segments"][1] == {
         "key": "n1",
         "id": None,
-        "name": "Pediatria",
+        "name": "Pediátrico",
     }
     assert data["draft"]["note"] == "Neonatal ainda em discussão"
 
@@ -472,6 +472,46 @@ def test_draft_of_an_unknown_version_is_no_draft_to_start_from(client, draft_set
     assert _save(client, token, _payload(base=id_draft)).status_code == 200
 
 
+def test_get_offers_the_segment_catalog(client, draft_setup):
+    """The names a hospital can choose: two standard, four optional"""
+    token = _create_link()
+
+    catalog = _get(client, token).get_json()["data"]["catalog"]
+
+    assert catalog == [
+        {"name": "Adulto", "standard": True},
+        {"name": "Pediátrico", "standard": True},
+        {"name": "Quimioterápico", "standard": False},
+        {"name": "Ambulatorial", "standard": False},
+        {"name": "Adulto Crítico", "standard": False},
+        {"name": "Neonatologia", "standard": False},
+    ]
+
+
+def test_existing_segments_keep_their_names(client, draft_setup):
+    """A segment of the schema out of the catalog is kept as it is named"""
+    token = _create_link()
+    payload = _payload(
+        segments=[
+            {"key": "s1", "id": 1, "name": "Segmento  Adulto"},
+            {"key": "s2", "id": 2, "name": "Segmento Adulto CPOE"},
+            {"key": "n1", "id": None, "name": "Neonatologia"},
+        ],
+        assignments=[
+            _assignment(id_department, "s1") for _, id_department in DEPARTMENTS
+        ],
+    )
+
+    response = _save(client, token, payload)
+
+    assert response.status_code == 200
+    assert [s["name"] for s in _drafts()[0]["extra"]["segments"]] == [
+        "Segmento Adulto",
+        "Segmento Adulto CPOE",
+        "Neonatologia",
+    ]
+
+
 def _assignment(id_department: int, segment: str | None):
     """One assignment of the demo hospital"""
     return {"idHospital": 1, "idDepartment": id_department, "segment": segment}
@@ -496,13 +536,19 @@ def _assignment(id_department: int, segment: str | None):
                 {"key": "s1", "id": None, "name": "B"},
             ]
         },
-        # the same name, ignoring case and spaces
+        # the same name twice
         {
             "segments": [
-                {"key": "s1", "id": 1, "name": "Pediatria"},
-                {"key": "n1", "id": None, "name": " pediatria "},
+                {"key": "s1", "id": 1, "name": "Pediátrico"},
+                {"key": "n1", "id": None, "name": " Pediátrico "},
             ]
         },
+        # a new segment whose name is not one of the catalog
+        {"segments": [{"key": "n1", "id": None, "name": "UTI Adulto"}]},
+        # a catalog name in another case is another name
+        {"segments": [{"key": "n1", "id": None, "name": "adulto"}]},
+        # an existing segment renamed to a name out of the catalog
+        {"segments": [{"key": "s1", "id": 1, "name": "UTI Adulto"}]},
         # a name of spaces only
         {"segments": [{"key": "n1", "id": None, "name": "   "}]},
         # a department that does not exist
@@ -604,9 +650,10 @@ def test_audit_table_is_only_inserted_into_never_updated_or_locked(client, draft
 
 
 def test_draft_is_served_against_the_schema_as_it_is_now(client, draft_setup):
-    """A segment of the draft deleted since (its departments come back with no
-    segment) and a department that no longer exists are left out, so the page
-    can save again; the row itself is not changed"""
+    """A segment of the draft deleted since, or a new one out of the catalog
+    (their departments come back with no segment), and a department that no
+    longer exists are left out, so the page can save again; the row itself is
+    not changed"""
     token = _create_link()
     id_draft = _insert(
         {
@@ -616,12 +663,14 @@ def test_draft_is_served_against_the_schema_as_it_is_now(client, draft_setup):
             "segments": [
                 {"key": "s1", "id": 1, "name": "Adulto"},
                 {"key": "s9", "id": 9999, "name": "Apagado"},
-                {"key": "n1", "id": None, "name": "Novo"},
+                {"key": "n1", "id": None, "name": "Neonatologia"},
+                {"key": "n2", "id": None, "name": "Fora do catálogo"},
             ],
             "assignments": [
                 _assignment(1, "s1"),
                 _assignment(2, "s9"),
                 _assignment(3, "n1"),
+                _assignment(4, "n2"),
                 _assignment(9999, "n1"),
             ],
             "note": None,
@@ -636,8 +685,9 @@ def test_draft_is_served_against_the_schema_as_it_is_now(client, draft_setup):
         _assignment(1, "s1"),
         _assignment(2, None),
         _assignment(3, "n1"),
+        _assignment(4, None),
     ]
-    assert len(_drafts()[0]["extra"]["segments"]) == 3
+    assert len(_drafts()[0]["extra"]["segments"]) == 4
     # what the page sends back from it is accepted
     response = _save(
         client,

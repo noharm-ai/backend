@@ -28,6 +28,14 @@ from utils import status
 MAX_SAVES = 200
 DRAFT_VERSION = 1
 
+# The segments a hospital can create on the page: names chosen from this list,
+# never typed. The standard ones are where a schema with no segment starts;
+# the others are optional, and the page warns that they need departments with
+# enough patients and prescription history for reliable scores.
+STANDARD_SEGMENTS = ("Adulto", "Pediátrico")
+OPTIONAL_SEGMENTS = ("Quimioterápico", "Ambulatorial", "Adulto Crítico", "Neonatologia")
+SEGMENT_CATALOG = STANDARD_SEGMENTS + OPTIONAL_SEGMENTS
+
 
 def _parse_token(token: str) -> tuple[int, str] | None:
     """Split a link token (``<id of the link row>-<secret>``)"""
@@ -112,14 +120,35 @@ def _require_link(token: str, lock: bool = False) -> SchemaConfigAudit:
     return link
 
 
+def _draft_segment_view(segment, current_names: dict[int, str]) -> dict | None:
+    """A segment of a saved draft as the page can save it again: an existing
+    one keeps a catalog name or else its current name, a new one needs a
+    catalog name, and one that no longer exists is left out"""
+    if not isinstance(segment, dict):
+        return None
+
+    name = _normalized(
+        segment.get("name") if isinstance(segment.get("name"), str) else ""
+    )
+    if segment.get("id") is None:
+        return segment if name in SEGMENT_CATALOG else None
+    if segment.get("id") not in current_names:
+        return None
+    if name in SEGMENT_CATALOG:
+        return segment
+
+    return dict(segment, name=current_names[segment["id"]])
+
+
 def _draft_view(
     draft: SchemaConfigAudit | None,
-    segment_ids: set[int],
+    current_names: dict[int, str],
     departments: set[tuple[int, int]],
 ) -> dict | None:
     """A saved draft, as the page starts from it, against the schema as it is
-    now: a segment of the draft that no longer exists is left out (its
-    departments go back to no segment) and so is a department that no longer
+    now (``current_names``: the name of each segment): a segment of the draft
+    that no longer exists, or a new one out of the catalog, is left out (its
+    departments go back to no segment), and so is a department that no longer
     exists - the page could never save them again. A row this page did not
     write in the current format is no draft to start from."""
     if draft is None:
@@ -130,10 +159,12 @@ def _draft_view(
         return None
 
     segments = [
-        segment
-        for segment in extra.get("segments") or []
-        if isinstance(segment, dict)
-        and (segment.get("id") is None or segment.get("id") in segment_ids)
+        view
+        for view in (
+            _draft_segment_view(segment, current_names)
+            for segment in extra.get("segments") or []
+        )
+        if view is not None
     ]
     keys = {segment.get("key") for segment in segments}
     assignments = [
@@ -195,12 +226,21 @@ def get_draft(token: str) -> dict:
             {"id": s.id, "name": s.description, "departments": members.get(s.id, [])}
             for s in segments
         ],
+        "catalog": [
+            {"name": name, "standard": name in STANDARD_SEGMENTS}
+            for name in SEGMENT_CATALOG
+        ],
         "draft": _draft_view(
             draft=segment_draft_repository.get_pending_draft(schema),
-            segment_ids={s.id for s in segments},
+            current_names={s.id: _normalized(s.description) for s in segments},
             departments={(d.idHospital, d.id) for d in departments},
         ),
     }
+
+
+def _normalized(name: str | None) -> str:
+    """A segment name without surrounding or repeated spaces"""
+    return " ".join((name or "").split())
 
 
 def _invalid(message: str):
@@ -208,30 +248,30 @@ def _invalid(message: str):
     return ValidationError(message, "errors.businessRules", status.HTTP_400_BAD_REQUEST)
 
 
-def _validated_extra(schema: str, request_data: SegmentDraftSaveRequest) -> dict:
-    """The draft as it is stored, once checked against the schema: every id is
-    one of its segments, every department exists and appears once, and every
-    key and name is used once"""
-    segment_ids = {s.id for s in segment_draft_repository.list_segments(schema=schema)}
-    departments = {
-        (d.idHospital, d.id)
-        for d in segment_draft_repository.list_departments(schema=schema)
-    }
-
+def _validated_segments(
+    request_data: SegmentDraftSaveRequest, current_names: dict[int, str]
+) -> list[dict]:
+    """The segments of a draft, once checked: every id is one of the schema's
+    segments (``current_names``) and appears once, every name is one of the
+    catalog or the current name of that segment, keys and names are unique"""
     keys: set[str] = set()
     names: set[str] = set()
     ids: set[int] = set()
     segments = []
     for segment in request_data.segments:
-        name = " ".join(segment.name.split())
+        name = _normalized(segment.name)
         if not name:
             raise _invalid("Todo segmento precisa de um nome")
+        if name not in SEGMENT_CATALOG and name != current_names.get(segment.id):
+            raise _invalid(
+                f"O segmento {name} não é um dos segmentos que a página oferece"
+            )
         if segment.key in keys:
             raise _invalid("Segmento repetido no rascunho")
         if name.casefold() in names:
             raise _invalid(f"Há mais de um segmento com o nome {name}")
         if segment.id is not None:
-            if segment.id not in segment_ids:
+            if segment.id not in current_names:
                 raise _invalid(
                     "O rascunho usa um segmento que não existe mais: recarregue a página"
                 )
@@ -241,6 +281,26 @@ def _validated_extra(schema: str, request_data: SegmentDraftSaveRequest) -> dict
         keys.add(segment.key)
         names.add(name.casefold())
         segments.append({"key": segment.key, "id": segment.id, "name": name})
+
+    return segments
+
+
+def _validated_extra(schema: str, request_data: SegmentDraftSaveRequest) -> dict:
+    """The draft as it is stored, once checked against the schema: its
+    segments (``_validated_segments``), every department exists and appears
+    once, and is put in a segment of the draft or in none"""
+    segments = _validated_segments(
+        request_data,
+        current_names={
+            s.id: _normalized(s.description)
+            for s in segment_draft_repository.list_segments(schema=schema)
+        },
+    )
+    keys = {segment["key"] for segment in segments}
+    departments = {
+        (d.idHospital, d.id)
+        for d in segment_draft_repository.list_departments(schema=schema)
+    }
 
     seen: set[tuple[int, int]] = set()
     assignments = []
