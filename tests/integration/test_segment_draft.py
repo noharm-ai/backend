@@ -1,5 +1,5 @@
 """Integration tests for the public segment draft page endpoints
-(``/public/segment-draft``, token in the ``X-Link-Token`` header,
+(``POST /public/segment-draft/load`` and ``/save``, token in the JSON body,
 docs/agents/segment-draft.md).
 
 The link, apply and discard rows are written by the admin project in
@@ -137,14 +137,13 @@ def _payload(base: int | None = None, **changes) -> dict:
 
 def _get(client, token: str):
     """GET the page's data"""
-    return client.get("/public/segment-draft", headers={"X-Link-Token": token})
+    return client.post("/public/segment-draft/load", json={"token": token})
 
 
 def _save(client, token: str, payload) -> object:
-    """POST a draft"""
-    return client.post(
-        "/public/segment-draft", json=payload, headers={"X-Link-Token": token}
-    )
+    """POST a draft (the token goes with it in the body)"""
+    body = dict(payload, token=token) if isinstance(payload, dict) else payload
+    return client.post("/public/segment-draft/save", json=body)
 
 
 @pytest.mark.parametrize(
@@ -227,23 +226,31 @@ def test_expired_link(client, draft_setup):
     assert _drafts() == []
 
 
-def test_missing_token_is_not_valid(client, draft_setup):
-    """No header: an invalid link, and nothing is saved"""
+@pytest.mark.parametrize("body", [None, {}, {"token": 123}, ["not", "an", "object"]])
+def test_missing_token_is_not_valid(client, draft_setup, body):
+    """No token in the body: an invalid link, and nothing is saved"""
     _create_link()
 
-    response = client.get("/public/segment-draft")
+    response = client.post("/public/segment-draft/load", json=body)
     assert response.status_code == 200
     assert response.get_json()["data"] == {"valid": False, "reason": None}
-    assert client.post("/public/segment-draft", json=_payload()).status_code == 401
+    save = client.post(
+        "/public/segment-draft/save",
+        json=dict(_payload(), **body) if isinstance(body, dict) else body,
+    )
+    # no draft in the body either: refused as a malformed request first
+    assert save.status_code == (401 if isinstance(body, dict) else 400)
     assert _drafts() == []
 
 
-def test_token_in_the_path_is_not_served(client, draft_setup):
-    """The token never travels in the path (access logs, browser telemetry):
-    no route takes it there (the app answers an unknown route as an error)"""
+def test_token_in_the_path_or_a_get_is_not_served(client, draft_setup):
+    """The token never travels in the path or the query string (access logs,
+    browser telemetry): no route takes it there (the app answers an unknown
+    route as an error)"""
     token = _create_link()
 
     assert client.get(f"/public/segment-draft/{token}").status_code != 200
+    assert client.get(f"/public/segment-draft/load?token={token}").status_code != 200
     response = client.post(f"/public/segment-draft/{token}", json=_payload())
     assert response.status_code != 200
     assert _drafts() == []
