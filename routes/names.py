@@ -2,9 +2,10 @@
 
 import re
 
-from flask import Blueprint, request
+from flask import Blueprint, after_this_request, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
+from decorators.api_endpoint_decorator import api_endpoint
 from models.main import User, dbSession
 from services import name_service
 from utils import logger, status
@@ -84,6 +85,20 @@ def auth_token():
             "status": "error",
             "message": "Erro ao gerar token de autenticação",
         }, status.HTTP_400_BAD_REQUEST
+
+
+@app_names.route("/names/cache-key", methods=["GET"])
+@api_endpoint()
+def cache_key():
+    """Key of the browser's patient names cache"""
+
+    @after_this_request
+    def no_store(response):
+        # the key must never land in an HTTP cache, on disk or in between
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return name_service.get_cache_key()
 
 
 @app_names.route("/names/search/<string:term>", methods=["GET"])

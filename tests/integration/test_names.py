@@ -21,6 +21,7 @@ and read the real ``schema_config`` row. Only the outbound boundary (``aws`` /
 the original value, so the tests are re-runnable and leave no residue.
 """
 
+import base64
 import json
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -30,6 +31,7 @@ import pytest
 import requests
 from sqlalchemy import text
 
+from models.main import User
 from services import name_service
 from tests.conftest import session, session_commit
 
@@ -106,11 +108,12 @@ def no_getname_config(getname_config):
         ("get", f"/names/{PATIENT_ID}"),
         ("post", "/names"),
         ("get", "/names/auth-token"),
+        ("get", "/names/cache-key"),
         ("get", "/names/search/ana"),
     ],
 )
 def test_names_endpoints_require_authentication(client, method, url):
-    """Every /names endpoint is behind @jwt_required [401 UNAUTHORIZED]."""
+    """Every /names endpoint asks for a valid token [401 UNAUTHORIZED]."""
     response = getattr(client, method)(url)
 
     assert response.status_code == 401
@@ -287,6 +290,71 @@ def test_auth_token_without_a_secret_is_rejected(
 
     assert response.status_code == 400
     assert response.get_json()["status"] == "error"
+
+
+# --------------------------------------------------------------------------
+# cache-key — the key the browser encrypts its names cache with
+#
+# The frontend keeps the names it resolved on disk (IndexedDB), encrypted with
+# a key it holds only in memory. That key is derived here from the app secret,
+# the user and the schema: without a session there is no key, and the same
+# user gets the same key at every login, so the cache outlives the session.
+# --------------------------------------------------------------------------
+
+
+def _cache_key(client, headers):
+    """Call GET /names/cache-key and return the response."""
+    return client.get("/names/cache-key", headers=headers)
+
+
+def test_cache_key_is_an_aes_256_key_never_stored_by_http_caches(
+    client, analyst_headers
+):
+    """The key is 32 random-looking bytes, served with ``no-store``."""
+    response = _cache_key(client, analyst_headers)
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+    data = response.get_json()["data"]
+    assert len(base64.b64decode(data["key"], validate=True)) == 32
+    assert len(bytes.fromhex(data["keyId"])) == 16
+
+
+def test_cache_key_is_the_same_at_every_login(client, analyst_headers, viewer_headers):
+    """A new session, even with other roles, gets the key of the old cache."""
+    first = _cache_key(client, analyst_headers).get_json()["data"]
+    second = _cache_key(client, viewer_headers).get_json()["data"]
+
+    assert first == second
+
+
+def test_cache_key_differs_between_users(client, analyst_headers, admin_headers):
+    """One user's key does not open another user's cache."""
+    one = _cache_key(client, analyst_headers).get_json()["data"]
+    other = _cache_key(client, admin_headers).get_json()["data"]
+
+    assert one["key"] != other["key"]
+    assert one["keyId"] != other["keyId"]
+
+
+def test_cache_key_differs_between_schemas_of_the_same_user():
+    """Patient ids repeat across schemas, so each schema has its own cache."""
+
+    def _user(schema):
+        user = User()
+        user.id = 1
+        user.schema = schema
+        return user
+
+    derive = name_service._derive_cache_value
+    key = derive(name_service._CACHE_KEY_LABEL, _user("demo"))
+    other_schema = derive(name_service._CACHE_KEY_LABEL, _user("zztest_other"))
+    key_id = derive(name_service._CACHE_ID_LABEL, _user("demo"))
+
+    assert key != other_schema
+    # the id names the cache on disk: it is not the key
+    assert key != key_id
 
 
 # --------------------------------------------------------------------------

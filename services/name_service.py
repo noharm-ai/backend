@@ -1,5 +1,8 @@
 """Service: name related operations with Strategy pattern for different service types"""
 
+import base64
+import hashlib
+import hmac
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
@@ -30,6 +33,11 @@ MIN_UPSTREAM_TIMEOUT = 1
 MAX_MULTIPLE_IDS = 5000
 MAX_SEARCH_RESULTS = 150
 EXTRA_DATA_ALLOWED_KEYS = {"fone"}
+# Labels of the two values derived for the browser's names cache. Changing one
+# changes every derived value: the caches written before stop being readable
+# and are fetched again (see docs/agents/patient-names-cache.md).
+_CACHE_KEY_LABEL = "patient-names-cache-key:v1"
+_CACHE_ID_LABEL = "patient-names-cache-id:v1"
 # What a name lookup turns into a placeholder instead of raising: the upstream
 # failing (network, timeout, OAuth token refused) or answering in an unexpected
 # shape (non-JSON body, missing keys).
@@ -778,3 +786,29 @@ def generate_schema_token(schema: str, seconds: int = 120) -> str:
     )
 
     return token
+
+
+def _derive_cache_value(label: str, user: User) -> bytes:
+    """HMAC-SHA256 of the app secret over a label, the user and the schema"""
+    message = f"{label}:{user.id}:{user.schema}".encode("utf-8")
+
+    return hmac.new(Config.SECRET_KEY.encode("utf-8"), message, hashlib.sha256).digest()
+
+
+@has_permission(Permission.READ_BASIC_FEATURES, Permission.READ_DISPENSATION)
+def get_cache_key(user_context: User) -> dict:
+    """Key the browser encrypts its patient names cache with, and the id it
+    stores that cache under.
+
+    Both are derived from the app secret, the user and the session's schema:
+    nothing is stored, and the same user gets the same key at every login, so a
+    cache written in one session is read in the next. Without a session the
+    key cannot be had, and what the browser keeps on disk is unreadable.
+    """
+    key = _derive_cache_value(_CACHE_KEY_LABEL, user_context)
+    key_id = _derive_cache_value(_CACHE_ID_LABEL, user_context)
+
+    return {
+        "key": base64.b64encode(key).decode("ascii"),
+        "keyId": key_id.hex()[:32],
+    }
