@@ -1,0 +1,259 @@
+"""Service: segment draft page (public, see docs/agents/segment-draft.md)
+
+Which department goes into which segment is part of a schema's initial
+configuration, and the hospital knows its departments better than the NoHarm
+staff. The admin project generates a link (a row in public.schema_config_audit
+holding the hash of a secret); who opens it groups the departments into
+segments, with no login, and saves a draft. Nothing of segmento/segmentosetor
+changes here: the NoHarm staff applies (or discards) the draft in the admin.
+
+Deliberately undecorated: there is no user to check a permission for. The token
+in the link is the credential, and it never gives more than the two functions
+below: the names of the schema's hospitals, departments and segments, and
+saving a draft.
+"""
+
+import hashlib
+import hmac
+from datetime import datetime, timezone
+
+from exception.validation_error import ValidationError
+from models.appendix import SchemaConfigAudit
+from models.requests.segment_draft_request import SegmentDraftSaveRequest
+from repository import segment_draft_repository
+from utils import status
+
+# The hospital edits and saves as often as it likes while it decides, but the
+# page is public: past this the link is spent and a new one has to be generated.
+MAX_SAVES = 200
+DRAFT_VERSION = 1
+
+
+def _parse_token(token: str) -> tuple[int, str] | None:
+    """Split a link token (``<id of the link row>-<secret>``)"""
+    id_link, separator, secret = (token or "").partition("-")
+
+    # ascii decimal only: isdigit() also takes characters int() refuses ("²")
+    if (
+        not separator
+        or not (id_link.isascii() and id_link.isdecimal())
+        or len(id_link) > 18
+        or not secret
+    ):
+        return None
+
+    return int(id_link), secret
+
+
+def _expires_at(link: SchemaConfigAudit) -> datetime | None:
+    """When a link stops working (None when the row has no valid date)"""
+    try:
+        expires_at = datetime.fromisoformat(str(link.extra.get("expires_at")))
+    except ValueError:
+        return None
+
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    return expires_at
+
+
+def _resolve_link(
+    token: str, lock: bool = False
+) -> tuple[SchemaConfigAudit | None, str | None]:
+    """The link a token opens, or why it opens none (``expired`` and
+    ``exhausted`` are told apart only to who holds the right secret)."""
+    parsed = _parse_token(token)
+    if parsed is None:
+        return None, None
+
+    id_link, secret = parsed
+    if lock:
+        segment_draft_repository.lock_link(id_link=id_link)
+    link = segment_draft_repository.get_link(id_link=id_link)
+    if link is None:
+        return None, None
+
+    secret_hash = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(secret_hash, str(link.extra.get("token_hash", ""))):
+        return None, None
+
+    expires_at = _expires_at(link)
+    if expires_at is None or expires_at <= datetime.now(tz=timezone.utc):
+        return None, "expired"
+
+    if segment_draft_repository.count_drafts(link) >= MAX_SAVES:
+        return None, "exhausted"
+
+    return link, None
+
+
+def _require_link(token: str, lock: bool = False) -> SchemaConfigAudit:
+    """The link of a token, or a 401 for the page to show as an invalid link"""
+    link, _ = _resolve_link(token=token, lock=lock)
+
+    if link is None:
+        raise ValidationError(
+            "Link de configuração de segmentos inválido ou expirado",
+            "errors.unauthorizedUser",
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    return link
+
+
+def _draft_view(draft: SchemaConfigAudit | None) -> dict | None:
+    """A saved draft, as the page starts from it. A row this page did not
+    write in the current format is no draft to start from."""
+    if draft is None:
+        return None
+
+    extra = draft.extra if isinstance(draft.extra, dict) else {}
+    if extra.get("version") != DRAFT_VERSION:
+        return None
+
+    return {
+        "id": draft.id,
+        "savedAt": draft.createdAt.isoformat() if draft.createdAt else None,
+        "segments": extra.get("segments") or [],
+        "assignments": extra.get("assignments") or [],
+        "note": extra.get("note"),
+    }
+
+
+def get_draft(token: str) -> dict:
+    """What the page needs: the schema's hospitals, departments and segments,
+    and the pending draft. An unknown, malformed, expired or spent token
+    answers valid=False with HTTP 200: on a public page a bad link is an
+    expected case, and one shape of answer separates nothing for who guesses."""
+    link, reason = _resolve_link(token=token)
+
+    if link is None:
+        return {"valid": False, "reason": reason}
+
+    schema = link.schemaName
+    members: dict[int, list[dict]] = {}
+    for row in segment_draft_repository.list_segment_departments(schema=schema):
+        members.setdefault(row.id, []).append(
+            {"idHospital": row.idHospital, "idDepartment": row.idDepartment}
+        )
+
+    return {
+        "valid": True,
+        "schema": schema,
+        "expiresAt": _expires_at(link).isoformat(),
+        "saves": segment_draft_repository.count_drafts(link),
+        "maxSaves": MAX_SAVES,
+        "hospitals": [
+            {"id": h.id, "name": h.name}
+            for h in segment_draft_repository.list_hospitals(schema=schema)
+        ],
+        "departments": [
+            {"idHospital": d.idHospital, "idDepartment": d.id, "name": d.name}
+            for d in segment_draft_repository.list_departments(schema=schema)
+        ],
+        "segments": [
+            {"id": s.id, "name": s.description, "departments": members.get(s.id, [])}
+            for s in segment_draft_repository.list_segments(schema=schema)
+        ],
+        "draft": _draft_view(segment_draft_repository.get_pending_draft(schema)),
+    }
+
+
+def _invalid(message: str):
+    """A draft the schema refutes: nothing is saved"""
+    return ValidationError(message, "errors.businessRules", status.HTTP_400_BAD_REQUEST)
+
+
+def _validated_extra(schema: str, request_data: SegmentDraftSaveRequest) -> dict:
+    """The draft as it is stored, once checked against the schema: every id is
+    one of its segments, every department exists and appears once, and every
+    key and name is used once"""
+    segment_ids = {s.id for s in segment_draft_repository.list_segments(schema=schema)}
+    departments = {
+        (d.idHospital, d.id)
+        for d in segment_draft_repository.list_departments(schema=schema)
+    }
+
+    keys: set[str] = set()
+    names: set[str] = set()
+    ids: set[int] = set()
+    segments = []
+    for segment in request_data.segments:
+        name = " ".join(segment.name.split())
+        if not name:
+            raise _invalid("Todo segmento precisa de um nome")
+        if segment.key in keys:
+            raise _invalid("Segmento repetido no rascunho")
+        if name.casefold() in names:
+            raise _invalid(f"Há mais de um segmento com o nome {name}")
+        if segment.id is not None:
+            if segment.id not in segment_ids:
+                raise _invalid(
+                    "O rascunho usa um segmento que não existe mais: recarregue a página"
+                )
+            if segment.id in ids:
+                raise _invalid("Segmento repetido no rascunho")
+            ids.add(segment.id)
+        keys.add(segment.key)
+        names.add(name.casefold())
+        segments.append({"key": segment.key, "id": segment.id, "name": name})
+
+    seen: set[tuple[int, int]] = set()
+    assignments = []
+    for assignment in request_data.assignments:
+        department = (assignment.idHospital, assignment.idDepartment)
+        if department in seen:
+            raise _invalid("Setor repetido no rascunho")
+        if department not in departments:
+            raise _invalid(
+                "O rascunho tem um setor que não existe mais: recarregue a página"
+            )
+        if assignment.segment is not None and assignment.segment not in keys:
+            raise _invalid("Setor atribuído a um segmento que não está no rascunho")
+        seen.add(department)
+        assignments.append(
+            {
+                "idHospital": assignment.idHospital,
+                "idDepartment": assignment.idDepartment,
+                "segment": assignment.segment,
+            }
+        )
+
+    note = (request_data.note or "").strip() or None
+
+    return {
+        "version": DRAFT_VERSION,
+        "segments": segments,
+        "assignments": assignments,
+        "note": note,
+    }
+
+
+def save_draft(token: str, request_data: SegmentDraftSaveRequest) -> dict:
+    """Save a draft of the link's schema, as a new row: the newest draft is the
+    pending one. Refused (409) when the draft the page started from is no longer
+    the pending one, so nobody overwrites a draft they never saw."""
+    link = _require_link(token=token, lock=True)
+    schema = link.schemaName
+
+    segment_draft_repository.lock_schema(schema=schema)
+    pending = segment_draft_repository.get_pending_draft(schema=schema)
+    if (pending.id if pending else None) != request_data.baseDraftId:
+        raise ValidationError(
+            "O rascunho foi alterado por outra pessoa ou já foi aplicado pela "
+            "NoHarm: recarregue a página",
+            "errors.businessRules",
+            status.HTTP_409_CONFLICT,
+        )
+
+    draft = segment_draft_repository.add_draft(
+        link=link, extra=_validated_extra(schema=schema, request_data=request_data)
+    )
+
+    return {
+        "id": draft.id,
+        "savedAt": draft.createdAt.isoformat(),
+        "saves": segment_draft_repository.count_drafts(link),
+        "maxSaves": MAX_SAVES,
+    }

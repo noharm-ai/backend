@@ -1,0 +1,500 @@
+"""Integration tests for the public segment draft page endpoints
+(``/public/segment-draft/<token>``, docs/agents/segment-draft.md).
+
+The link, apply and discard rows are written by the admin project in
+``public.schema_config_audit``: ``_create_link`` and ``_close`` write them the
+same way. Every row written here is removed by the ``draft_setup`` fixture.
+The demo schema has one hospital, nine departments and two segments (1: setores
+1 and 2; 2: setor 3).
+"""
+
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import event, text
+
+from mobile import app as mobile_app
+from models.enums import SchemaConfigAuditTypeEnum
+from models.main import db
+from services import segment_draft_service
+from tests.conftest import session, session_commit
+
+AUDIT_TYPE = SchemaConfigAuditTypeEnum.SEGMENT_DRAFT.value
+# invented for this file, never a real credential
+LINK_SECRET = "fedcba9876543210fedcba9876543210fedcba9876543210"  # gitleaks:allow
+CREATED_BY = 1
+DEPARTMENTS = [(1, id_department) for id_department in range(1, 10)]
+
+
+def _clean_rows():
+    """Remove every link and draft of the segment draft page"""
+    session.execute(
+        text("DELETE FROM public.schema_config_audit WHERE tp_audit = :type"),
+        {"type": AUDIT_TYPE},
+    )
+    session_commit()
+
+
+@pytest.fixture
+def draft_setup():
+    """No link nor draft before or after each test"""
+    _clean_rows()
+    yield
+    _clean_rows()
+
+
+def _insert(extra: dict, created_by: int = CREATED_BY) -> int:
+    """Write one row of the page's audit type and return its id"""
+    id_row = session.execute(
+        text(
+            "INSERT INTO public.schema_config_audit "
+            "(schema_name, tp_audit, extra, created_at, created_by) "
+            "VALUES ('demo', :type, CAST(:extra AS json), now(), :created_by) "
+            "RETURNING idschema_config_audit"
+        ),
+        {"type": AUDIT_TYPE, "created_by": created_by, "extra": json.dumps(extra)},
+    ).scalar()
+    session_commit()
+
+    return id_row
+
+
+def _create_link(
+    expires_in: timedelta = timedelta(days=30), secret: str = LINK_SECRET
+) -> str:
+    """Write a link row as the admin project does and return its token"""
+    expires_at = datetime.now(tz=timezone.utc) + expires_in
+    id_link = _insert(
+        {
+            "action": "create_segment_draft_link",
+            "token_hash": hashlib.sha256(secret.encode()).hexdigest(),
+            "expires_at": expires_at.isoformat(),
+        }
+    )
+
+    return f"{id_link}-{secret}"
+
+
+def _close(action: str, id_draft: int) -> int:
+    """Apply or discard a draft, as the admin project does"""
+    return _insert({"action": action, "draft_id": id_draft})
+
+
+def _drafts() -> list[dict]:
+    """The draft rows saved, oldest first"""
+    rows = session.execute(
+        text(
+            "SELECT idschema_config_audit, extra, created_by, schema_name "
+            "FROM public.schema_config_audit "
+            "WHERE tp_audit = :type AND extra ->> 'action' = 'segment_draft' "
+            "ORDER BY idschema_config_audit"
+        ),
+        {"type": AUDIT_TYPE},
+    ).all()
+    session_commit()
+
+    return [
+        {"id": row[0], "extra": row[1], "created_by": row[2], "schema": row[3]}
+        for row in rows
+    ]
+
+
+def _payload(base: int | None = None, **changes) -> dict:
+    """A valid draft: segment 1 renamed, segment 2 removed, a new segment for
+    the pediatric departments, the neonatal ones left without a segment"""
+    segment_of = {1: "s1", 2: "s1", 3: "s1", 4: "n1", 5: "n1", 6: "n1"}
+    payload = {
+        "baseDraftId": base,
+        "segments": [
+            {"key": "s1", "id": 1, "name": "  UTI   Adulto "},
+            {"key": "n1", "id": None, "name": "Pediatria"},
+        ],
+        "assignments": [
+            {
+                "idHospital": id_hospital,
+                "idDepartment": id_department,
+                "segment": segment_of.get(id_department),
+            }
+            for id_hospital, id_department in DEPARTMENTS
+        ],
+        "note": "Neonatal ainda em discussão",
+    }
+    payload.update(changes)
+
+    return payload
+
+
+def _get(client, token: str):
+    """GET the page's data"""
+    return client.get(f"/public/segment-draft/{token}")
+
+
+def _save(client, token: str, payload) -> object:
+    """POST a draft"""
+    return client.post(f"/public/segment-draft/{token}", json=payload)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "junk",
+        "123",
+        "-abc",
+        "abc-def",
+        "²-abc",
+        "999999999-" + LINK_SECRET,
+        "1" * 19 + "-" + LINK_SECRET,
+    ],
+)
+def test_malformed_or_unknown_token_is_not_valid(client, draft_setup, token):
+    """One shape for junk and unknown links: valid false, no reason, HTTP 200"""
+    response = _get(client, token)
+
+    assert response.status_code == 200
+    assert response.get_json()["data"] == {"valid": False, "reason": None}
+
+
+def test_wrong_secret_gives_no_reason(client, draft_setup):
+    """The right id with the wrong secret says nothing about the link"""
+    token = _create_link(expires_in=timedelta(days=-1))
+    id_link = token.split("-")[0]
+
+    response = _get(client, f"{id_link}-{'0' * 48}")
+
+    assert response.get_json()["data"] == {"valid": False, "reason": None}
+
+
+def test_link_of_another_kind_is_not_a_draft_link(client, draft_setup):
+    """A getname validation link row with the same hash opens nothing here"""
+    id_row = session.execute(
+        text(
+            "INSERT INTO public.schema_config_audit "
+            "(schema_name, tp_audit, extra, created_at, created_by) "
+            "VALUES ('demo', :type, CAST(:extra AS json), now(), 1) "
+            "RETURNING idschema_config_audit"
+        ),
+        {
+            "type": SchemaConfigAuditTypeEnum.GETNAME_VALIDATION.value,
+            "extra": json.dumps(
+                {
+                    "action": "create_validation_link",
+                    "token_hash": hashlib.sha256(LINK_SECRET.encode()).hexdigest(),
+                    "expires_at": (
+                        datetime.now(tz=timezone.utc) + timedelta(days=1)
+                    ).isoformat(),
+                }
+            ),
+        },
+    ).scalar()
+    session_commit()
+
+    try:
+        response = _get(client, f"{id_row}-{LINK_SECRET}")
+        assert response.get_json()["data"] == {"valid": False, "reason": None}
+    finally:
+        session.execute(
+            text("DELETE FROM public.schema_config_audit WHERE idschema_config_audit = :id"),
+            {"id": id_row},
+        )
+        session_commit()
+
+
+def test_expired_link(client, draft_setup):
+    """Who holds the secret is told the link expired, and cannot save"""
+    token = _create_link(expires_in=timedelta(minutes=-1))
+
+    assert _get(client, token).get_json()["data"] == {
+        "valid": False,
+        "reason": "expired",
+    }
+    response = _save(client, token, _payload())
+    assert response.status_code == 401
+    assert _drafts() == []
+
+
+def test_spent_link(client, draft_setup):
+    """Past MAX_SAVES the link is spent"""
+    token = _create_link()
+
+    with patch.object(segment_draft_service, "MAX_SAVES", 2):
+        first = _save(client, token, _payload())
+        second = _save(client, token, _payload(base=first.get_json()["data"]["id"]))
+        assert second.status_code == 200
+        assert second.get_json()["data"]["saves"] == 2
+
+        assert _get(client, token).get_json()["data"] == {
+            "valid": False,
+            "reason": "exhausted",
+        }
+        third = _save(client, token, _payload(base=second.get_json()["data"]["id"]))
+        assert third.status_code == 401
+
+    assert len(_drafts()) == 2
+
+
+def test_get_returns_the_current_configuration(client, draft_setup):
+    """Hospitals, departments and segments with their departments; no draft"""
+    token = _create_link()
+
+    response = _get(client, token)
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["valid"] is True
+    assert data["schema"] == "demo"
+    assert data["saves"] == 0
+    assert data["maxSaves"] == segment_draft_service.MAX_SAVES
+    assert data["draft"] is None
+    assert data["hospitals"] == [{"id": 1, "name": "Hospital Demonstração"}]
+    assert {(d["idHospital"], d["idDepartment"]) for d in data["departments"]} == set(
+        DEPARTMENTS
+    )
+    assert {"idHospital": 1, "idDepartment": 4, "name": "Setor Pediatrico 1"} in data[
+        "departments"
+    ]
+    segments = {s["id"]: s for s in data["segments"]}
+    assert segments[1]["name"] == "Segmento Adulto"
+    assert sorted(d["idDepartment"] for d in segments[1]["departments"]) == [1, 2]
+    assert segments[2]["departments"] == [{"idHospital": 1, "idDepartment": 3}]
+    # names only: the page is anonymous
+    assert set(segments[1]) == {"id", "name", "departments"}
+
+
+def test_save_writes_a_draft_row(client, draft_setup):
+    """The draft is a new row of the link, owned by who generated the link,
+    with names normalized; nothing of segmento/segmentosetor changes"""
+    token = _create_link()
+    before = session.execute(
+        text("SELECT idsegmento, fkhospital, fksetor FROM demo.segmentosetor ORDER BY 3")
+    ).all()
+
+    response = _save(client, token, _payload())
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["saves"] == 1
+    [draft] = _drafts()
+    assert data["id"] == draft["id"]
+    assert draft["created_by"] == CREATED_BY
+    assert draft["schema"] == "demo"
+    extra = draft["extra"]
+    assert extra["action"] == "segment_draft"
+    assert extra["link_id"] == int(token.split("-")[0])
+    assert extra["version"] == 1
+    assert extra["segments"] == [
+        {"key": "s1", "id": 1, "name": "UTI Adulto"},
+        {"key": "n1", "id": None, "name": "Pediatria"},
+    ]
+    assert len(extra["assignments"]) == 9
+    assert {"idHospital": 1, "idDepartment": 7, "segment": None} in extra["assignments"]
+    assert extra["note"] == "Neonatal ainda em discussão"
+    after = session.execute(
+        text("SELECT idsegmento, fkhospital, fksetor FROM demo.segmentosetor ORDER BY 3")
+    ).all()
+    session_commit()
+    assert after == before
+
+
+def test_get_starts_from_the_pending_draft(client, draft_setup):
+    """The page reloads the draft it saved"""
+    token = _create_link()
+    id_draft = _save(client, token, _payload()).get_json()["data"]["id"]
+
+    data = _get(client, token).get_json()["data"]
+
+    assert data["saves"] == 1
+    assert data["draft"]["id"] == id_draft
+    assert data["draft"]["savedAt"]
+    assert data["draft"]["segments"][1] == {"key": "n1", "id": None, "name": "Pediatria"}
+    assert data["draft"]["note"] == "Neonatal ainda em discussão"
+
+
+def test_a_new_link_continues_the_pending_draft(client, draft_setup):
+    """The pending draft is the schema's, whatever link saved it"""
+    old = _create_link()
+    id_draft = _save(client, old, _payload()).get_json()["data"]["id"]
+    new = _create_link(secret="ab" * 24)
+
+    data = _get(client, new).get_json()["data"]
+
+    assert data["draft"]["id"] == id_draft
+    assert data["saves"] == 0
+    response = _save(client, new, _payload(base=id_draft))
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("action", ["apply_segment_draft", "discard_segment_draft"])
+def test_applied_or_discarded_draft_is_no_longer_pending(client, draft_setup, action):
+    """After the admin closes a draft the page starts from the configuration,
+    and a save based on the closed draft is refused"""
+    token = _create_link()
+    id_draft = _save(client, token, _payload()).get_json()["data"]["id"]
+    _close(action, id_draft)
+
+    assert _get(client, token).get_json()["data"]["draft"] is None
+    stale = _save(client, token, _payload(base=id_draft))
+    assert stale.status_code == 409
+    fresh = _save(client, token, _payload(base=None))
+    assert fresh.status_code == 200
+    assert _get(client, token).get_json()["data"]["draft"]["id"] == (
+        fresh.get_json()["data"]["id"]
+    )
+
+
+def test_save_on_a_draft_never_seen_is_refused(client, draft_setup):
+    """Two people with links of the same schema: the second save that did not
+    start from the first one is refused, nothing saved"""
+    token = _create_link()
+    first = _save(client, token, _payload())
+    assert first.status_code == 200
+
+    response = _save(client, token, _payload(base=None))
+
+    assert response.status_code == 409
+    assert "recarregue" in response.get_json()["message"]
+    assert len(_drafts()) == 1
+
+
+def test_draft_of_an_unknown_version_is_no_draft_to_start_from(client, draft_setup):
+    """A row the page did not write in this format is ignored, but it is still
+    the pending draft a save has to start from"""
+    token = _create_link()
+    id_draft = _insert(
+        {"action": "segment_draft", "link_id": 0, "version": 99, "anything": []}
+    )
+
+    assert _get(client, token).get_json()["data"]["draft"] is None
+    assert _save(client, token, _payload(base=None)).status_code == 409
+    assert _save(client, token, _payload(base=id_draft)).status_code == 200
+
+
+def _assignment(id_department: int, segment: str | None):
+    """One assignment of the demo hospital"""
+    return {"idHospital": 1, "idDepartment": id_department, "segment": segment}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        # a segment id that is not one of the schema's
+        {"segments": [{"key": "s1", "id": 9999, "name": "Fantasma"}]},
+        # the same existing segment twice
+        {
+            "segments": [
+                {"key": "s1", "id": 1, "name": "A"},
+                {"key": "s2", "id": 1, "name": "B"},
+            ]
+        },
+        # the same key twice
+        {
+            "segments": [
+                {"key": "s1", "id": 1, "name": "A"},
+                {"key": "s1", "id": None, "name": "B"},
+            ]
+        },
+        # the same name, ignoring case and spaces
+        {
+            "segments": [
+                {"key": "s1", "id": 1, "name": "Pediatria"},
+                {"key": "n1", "id": None, "name": " pediatria "},
+            ]
+        },
+        # a name of spaces only
+        {"segments": [{"key": "n1", "id": None, "name": "   "}]},
+        # a department that does not exist
+        {"assignments": [_assignment(9999, None)]},
+        # a department of another hospital
+        {"assignments": [{"idHospital": 2, "idDepartment": 1, "segment": None}]},
+        # the same department twice
+        {"assignments": [_assignment(1, "s1"), _assignment(1, None)]},
+        # a key that is not a segment of the draft
+        {"assignments": [_assignment(1, "zz")]},
+    ],
+)
+def test_draft_the_schema_refutes_is_not_saved(client, draft_setup, changes):
+    """400 and nothing saved"""
+    token = _create_link()
+
+    response = _save(client, token, _payload(**changes))
+
+    assert response.status_code == 400
+    assert response.get_json()["status"] == "error"
+    assert _drafts() == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        [],
+        "draft",
+        {},
+        {"segments": [], "assignments": [], "note": "x" * 2001},
+        {"segments": [{"key": "UPPER", "id": None, "name": "A"}], "assignments": []},
+        {"segments": [{"key": "n1", "id": None, "name": "x" * 251}], "assignments": []},
+        {"segments": [], "assignments": [{"idHospital": "a", "idDepartment": 1}]},
+        {
+            "segments": [{"key": f"n{i}", "id": None, "name": f"S{i}"} for i in range(101)],
+            "assignments": [],
+        },
+    ],
+)
+def test_malformed_draft_is_refused(client, draft_setup, payload):
+    """What the request model refuses: 400, never a crash"""
+    token = _create_link()
+
+    response = client.post(f"/public/segment-draft/{token}", json=payload)
+
+    assert response.status_code == 400
+    assert _drafts() == []
+
+
+def test_empty_draft_is_a_draft(client, draft_setup):
+    """No segment and no department is something the hospital may propose"""
+    token = _create_link()
+
+    response = _save(client, token, {"segments": [], "assignments": []})
+
+    assert response.status_code == 200
+    assert _drafts()[0]["extra"]["note"] is None
+
+
+def test_audit_table_is_only_inserted_into_never_updated_or_locked(client, draft_setup):
+    """The application's database user has INSERT and SELECT on the audit
+    table, not UPDATE (nor row locks, which ask for it): the test database
+    connects as a superuser and would let both through, so the statements are
+    checked."""
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        """Keep what the application sends to the database"""
+        statements.append(" ".join(statement.split()).lower())
+
+    token = _create_link()
+    _get(client, token)
+    with mobile_app.app_context():
+        engine = db.engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        first = _save(client, token, _payload())
+        _save(client, token, _payload(base=first.get_json()["data"]["id"]))
+        _get(client, token)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    on_audit = [s for s in statements if "schema_config_audit" in s]
+    assert any(s.startswith("insert into public.schema_config_audit") for s in on_audit)
+    assert not [s for s in on_audit if s.startswith(("update", "delete"))]
+    assert not [s for s in statements if "for update" in s or "for share" in s]
+    # what serializes the saves instead: advisory locks
+    assert [s for s in statements if "pg_advisory_xact_lock" in s]
+    # nothing written to the schema's segment tables
+    assert not [
+        s
+        for s in statements
+        if s.startswith(("insert", "update", "delete")) and "segment" in s
+    ]
+    assert len(_drafts()) == 2
