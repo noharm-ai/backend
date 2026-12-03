@@ -181,5 +181,45 @@ def test_every_segment_being_cpoe_ignores_nothing(client, ignore_non_cpoe_segmen
     ]
 
     with _service_context(client):
-        with patch.object(segment_service, "get_segments", return_value=all_cpoe):
+        with patch.object(
+            segment_service,
+            "_non_cpoe_segment_ids",
+            return_value=[s.id for s in all_cpoe if not s.cpoe],
+        ):
             assert segment_service.get_ignored_segments(is_cpoe_flag=True) == []
+
+
+# test-only segment id (removed by the fixture and by conftest._cleanup)
+INACTIVE_NON_CPOE_SEGMENT_ID = 9003
+
+
+@pytest.fixture
+def inactive_non_cpoe_segment():
+    """A non-CPOE segment inactivated by admin (status 0), removed afterwards"""
+    session.execute(
+        text(
+            "INSERT INTO demo.segmento (idsegmento, nome, status, tp_segmento, cpoe) "
+            "VALUES (:id, 'ZZTEST Segmento Legado Inativo', 0, 1, false)"
+        ),
+        {"id": INACTIVE_NON_CPOE_SEGMENT_ID},
+    )
+    session_commit()
+    yield
+    session.execute(
+        text("DELETE FROM demo.segmento WHERE idsegmento = :id"),
+        {"id": INACTIVE_NON_CPOE_SEGMENT_ID},
+    )
+    session_commit()
+
+
+def test_inactive_non_cpoe_segments_are_still_ignored(
+    client, ignore_non_cpoe_segments, inactive_non_cpoe_segment
+):
+    """Inactive segments are hidden from the segment lists, but their items are
+    still in the admission: a deactivated legacy non-CPOE segment stays ignored"""
+    with _service_context(client):
+        ignored = segment_service.get_ignored_segments(is_cpoe_flag=True)
+
+    assert INACTIVE_NON_CPOE_SEGMENT_ID in ignored
+    assert SEGMENT_ID in ignored
+    assert CPOE_SEGMENT_ID not in ignored
