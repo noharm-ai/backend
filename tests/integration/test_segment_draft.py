@@ -498,3 +498,51 @@ def test_audit_table_is_only_inserted_into_never_updated_or_locked(client, draft
         if s.startswith(("insert", "update", "delete")) and "segment" in s
     ]
     assert len(_drafts()) == 2
+
+
+def test_draft_is_served_against_the_schema_as_it_is_now(client, draft_setup):
+    """A segment of the draft deleted since (its departments come back with no
+    segment) and a department that no longer exists are left out, so the page
+    can save again; the row itself is not changed"""
+    token = _create_link()
+    id_draft = _insert(
+        {
+            "action": "segment_draft",
+            "link_id": int(token.split("-")[0]),
+            "version": 1,
+            "segments": [
+                {"key": "s1", "id": 1, "name": "Adulto"},
+                {"key": "s9", "id": 9999, "name": "Apagado"},
+                {"key": "n1", "id": None, "name": "Novo"},
+            ],
+            "assignments": [
+                _assignment(1, "s1"),
+                _assignment(2, "s9"),
+                _assignment(3, "n1"),
+                _assignment(9999, "n1"),
+            ],
+            "note": None,
+        }
+    )
+
+    draft = _get(client, token).get_json()["data"]["draft"]
+
+    assert draft["id"] == id_draft
+    assert [s["key"] for s in draft["segments"]] == ["s1", "n1"]
+    assert draft["assignments"] == [
+        _assignment(1, "s1"),
+        _assignment(2, None),
+        _assignment(3, "n1"),
+    ]
+    assert len(_drafts()[0]["extra"]["segments"]) == 3
+    # what the page sends back from it is accepted
+    response = _save(
+        client,
+        token,
+        {
+            "baseDraftId": id_draft,
+            "segments": draft["segments"],
+            "assignments": draft["assignments"],
+        },
+    )
+    assert response.status_code == 200

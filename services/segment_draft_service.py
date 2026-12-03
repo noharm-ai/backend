@@ -102,8 +102,15 @@ def _require_link(token: str, lock: bool = False) -> SchemaConfigAudit:
     return link
 
 
-def _draft_view(draft: SchemaConfigAudit | None) -> dict | None:
-    """A saved draft, as the page starts from it. A row this page did not
+def _draft_view(
+    draft: SchemaConfigAudit | None,
+    segment_ids: set[int],
+    departments: set[tuple[int, int]],
+) -> dict | None:
+    """A saved draft, as the page starts from it, against the schema as it is
+    now: a segment of the draft that no longer exists is left out (its
+    departments go back to no segment) and so is a department that no longer
+    exists - the page could never save them again. A row this page did not
     write in the current format is no draft to start from."""
     if draft is None:
         return None
@@ -112,11 +119,31 @@ def _draft_view(draft: SchemaConfigAudit | None) -> dict | None:
     if extra.get("version") != DRAFT_VERSION:
         return None
 
+    segments = [
+        segment
+        for segment in extra.get("segments") or []
+        if isinstance(segment, dict)
+        and (segment.get("id") is None or segment.get("id") in segment_ids)
+    ]
+    keys = {segment.get("key") for segment in segments}
+    assignments = [
+        dict(
+            assignment,
+            segment=assignment.get("segment")
+            if assignment.get("segment") in keys
+            else None,
+        )
+        for assignment in extra.get("assignments") or []
+        if isinstance(assignment, dict)
+        and (assignment.get("idHospital"), assignment.get("idDepartment"))
+        in departments
+    ]
+
     return {
         "id": draft.id,
         "savedAt": draft.createdAt.isoformat() if draft.createdAt else None,
-        "segments": extra.get("segments") or [],
-        "assignments": extra.get("assignments") or [],
+        "segments": segments,
+        "assignments": assignments,
         "note": extra.get("note"),
     }
 
@@ -137,6 +164,8 @@ def get_draft(token: str) -> dict:
         members.setdefault(row.id, []).append(
             {"idHospital": row.idHospital, "idDepartment": row.idDepartment}
         )
+    segments = segment_draft_repository.list_segments(schema=schema)
+    departments = segment_draft_repository.list_departments(schema=schema)
 
     return {
         "valid": True,
@@ -150,13 +179,17 @@ def get_draft(token: str) -> dict:
         ],
         "departments": [
             {"idHospital": d.idHospital, "idDepartment": d.id, "name": d.name}
-            for d in segment_draft_repository.list_departments(schema=schema)
+            for d in departments
         ],
         "segments": [
             {"id": s.id, "name": s.description, "departments": members.get(s.id, [])}
-            for s in segment_draft_repository.list_segments(schema=schema)
+            for s in segments
         ],
-        "draft": _draft_view(segment_draft_repository.get_pending_draft(schema)),
+        "draft": _draft_view(
+            draft=segment_draft_repository.get_pending_draft(schema),
+            segment_ids={s.id for s in segments},
+            departments={(d.idHospital, d.id) for d in departments},
+        ),
     }
 
 
