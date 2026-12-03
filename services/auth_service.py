@@ -39,6 +39,7 @@ from repository import (
 from security.role import Role
 from services import (
     memory_service,
+    name_service,
     news_service,
     organization_service,
     training_service,
@@ -358,6 +359,11 @@ def _auth_user(
         ),
         # lights up the news menu badge; only queried here, at login
         "recentNews": news_service.count_recent_news(),
+        # key of the browser's encrypted names cache, of the effective schema:
+        # with it here the app does not ask for it after every login
+        "namesCacheKey": name_service.derive_cache_key(
+            user_id=user.id, schema=user_schema
+        ),
     }
 
 

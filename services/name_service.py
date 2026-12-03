@@ -788,27 +788,40 @@ def generate_schema_token(schema: str, seconds: int = 120) -> str:
     return token
 
 
-def _derive_cache_value(label: str, user: User) -> bytes:
+def _derive_cache_value(label: str, user_id: int, schema: str) -> bytes:
     """HMAC-SHA256 of the app secret over a label, the user and the schema"""
-    message = f"{label}:{user.id}:{user.schema}".encode("utf-8")
+    message = f"{label}:{user_id}:{schema}".encode("utf-8")
 
     return hmac.new(Config.SECRET_KEY.encode("utf-8"), message, hashlib.sha256).digest()
 
 
-@has_permission(Permission.READ_BASIC_FEATURES, Permission.READ_DISPENSATION)
-def get_cache_key(user_context: User) -> dict:
+def derive_cache_key(user_id: int, schema: str) -> dict:
     """Key the browser encrypts its patient names cache with, and the id it
-    stores that cache under.
+    stores that cache under, for one user in one schema.
 
-    Both are derived from the app secret, the user and the session's schema:
-    nothing is stored, and the same user gets the same key at every login, so a
-    cache written in one session is read in the next. Without a session the
-    key cannot be had, and what the browser keeps on disk is unreadable.
+    Both are derived from the app secret: nothing is stored, and the same user
+    gets the same key at every login, so a cache written in one session is
+    read in the next. Without a session the key cannot be had, and what the
+    browser keeps on disk is unreadable.
+
+    Not a permission check: the caller answers for whose key it hands out
+    (the login for the user it just authenticated, ``get_cache_key`` for the
+    user of the token).
     """
-    key = _derive_cache_value(_CACHE_KEY_LABEL, user_context)
-    key_id = _derive_cache_value(_CACHE_ID_LABEL, user_context)
+    key = _derive_cache_value(_CACHE_KEY_LABEL, user_id, schema)
+    key_id = _derive_cache_value(_CACHE_ID_LABEL, user_id, schema)
 
     return {
         "key": base64.b64encode(key).decode("ascii"),
         "keyId": key_id.hex()[:32],
     }
+
+
+@has_permission(Permission.READ_BASIC_FEATURES, Permission.READ_DISPENSATION)
+def get_cache_key(user_context: User) -> dict:
+    """The names cache key of the logged-in user, in the session's schema.
+
+    The login already answers with it; this is for a browser that has a
+    session but no longer the key (it is only ever kept in memory).
+    """
+    return derive_cache_key(user_id=user_context.id, schema=user_context.schema)

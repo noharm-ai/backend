@@ -31,7 +31,6 @@ import pytest
 import requests
 from sqlalchemy import text
 
-from models.main import User
 from services import name_service
 from tests.conftest import session, session_commit
 
@@ -340,21 +339,26 @@ def test_cache_key_differs_between_users(client, analyst_headers, admin_headers)
 
 def test_cache_key_differs_between_schemas_of_the_same_user():
     """Patient ids repeat across schemas, so each schema has its own cache."""
+    key = name_service.derive_cache_key(user_id=1, schema="demo")
+    other_schema = name_service.derive_cache_key(user_id=1, schema="zztest_other")
 
-    def _user(schema):
-        user = User()
-        user.id = 1
-        user.schema = schema
-        return user
+    assert key["key"] != other_schema["key"]
+    assert key["keyId"] != other_schema["keyId"]
+    # the id names the cache on disk: it gives nothing of the key away
+    assert key["keyId"] not in base64.b64decode(key["key"]).hex()
 
-    derive = name_service._derive_cache_value
-    key = derive(name_service._CACHE_KEY_LABEL, _user("demo"))
-    other_schema = derive(name_service._CACHE_KEY_LABEL, _user("zztest_other"))
-    key_id = derive(name_service._CACHE_ID_LABEL, _user("demo"))
 
-    assert key != other_schema
-    # the id names the cache on disk: it is not the key
-    assert key != key_id
+def test_login_answers_with_the_cache_key(client, analyst_headers):
+    """The login hands the key over, so the app need not ask for it."""
+    response = client.post(
+        "/authenticate", json={"email": "demo", "password": "demo"}
+    )
+
+    assert response.status_code == 200
+    assert (
+        response.get_json()["namesCacheKey"]
+        == _cache_key(client, analyst_headers).get_json()["data"]
+    )
 
 
 # --------------------------------------------------------------------------
