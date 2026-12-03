@@ -1,4 +1,10 @@
+from sqlalchemy import or_
+
 from .main import db
+
+# segmento.status: 0 is inactive (set by admin); NULL, the column default and
+# what the seed and older schemas carry, counts as active
+SEGMENT_STATUS_INACTIVE = 0
 
 
 class Segment(db.Model):
@@ -12,6 +18,11 @@ class Segment(db.Model):
     type = db.Column("tp_segmento", db.Integer, nullable=True)
     cpoe = db.Column("cpoe", db.Boolean, nullable=False)
     cpoe_outpatient_clinic = db.Column("cpoe_ambulatorio", db.Boolean, nullable=False)
+
+    @classmethod
+    def is_active(cls):
+        """SQL criterion for active segments: any status but 0, NULL included"""
+        return or_(cls.status.is_(None), cls.status != SEGMENT_STATUS_INACTIVE)
 
 
 class SegmentExam(db.Model):

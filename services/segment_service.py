@@ -12,8 +12,13 @@ from decorators.has_permission_decorator import has_permission, Permission
 
 @has_permission(Permission.READ_BASIC_FEATURES)
 def get_segments():
-    """list all segments"""
-    return db.session.query(Segment).order_by(asc(Segment.description)).all()
+    """List the active segments (inactive ones are hidden from the app)"""
+    return (
+        db.session.query(Segment)
+        .filter(Segment.is_active())
+        .order_by(asc(Segment.description))
+        .all()
+    )
 
 
 @has_permission(Permission.READ_BASIC_FEATURES)

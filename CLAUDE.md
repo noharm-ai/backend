@@ -146,7 +146,7 @@ Each area below has rules that are easy to break from a distance. **Before chang
 - **Prescription test cases** (`POST /prescriptions/test-case`, maintainers, test schema only) → [`docs/agents/prescription-test-cases.md`](docs/agents/prescription-test-cases.md). Never name a schema in the code
 - **Drug substance, unit conversion and score config** → [`docs/agents/drug-config.md`](docs/agents/drug-config.md). ⚠ Persisted by **backend-private** (called through Lambda): only validate here, don't re-implement its writes, and never calculate max dose here
 
-Smaller areas, no doc of their own: prescription prioritization (`prioritization_service.py`, scores prescriptions for the pharmacist work queue), outlier detection (`outlier_service.py`, dose/frequency statistics), conciliation (`conciliation_service.py`, algorithm set by `FEATURE_CONCILIATION_ALGORITHM`), LLM features (`llm_service.py`, `agents/`: clinical notes summarization, drug name normalization).
+Smaller areas, no doc of their own: segments (`segment_service`: `GET /segments` and the login's segment list leave out inactive segments, `segmento.status = 0` set by **admin**, which also removes their `segmentosetor` rows; `NULL` counts as active — use `Segment.is_active()`), prescription prioritization (`prioritization_service.py`, scores prescriptions for the pharmacist work queue), outlier detection (`outlier_service.py`, dose/frequency statistics), conciliation (`conciliation_service.py`, algorithm set by `FEATURE_CONCILIATION_ALGORITHM`), LLM features (`llm_service.py`, `agents/`: clinical notes summarization, drug name normalization).
 
 When you add or change a domain rule, document it in that area's doc (or a new one in `docs/agents/`, indexed here), not in this file.
 
