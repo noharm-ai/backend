@@ -309,23 +309,23 @@ def test_a_link_revoked_while_a_save_waits_saves_nothing(client, draft_setup):
 
 
 def test_spent_link(client, draft_setup):
-    """Past MAX_SAVES the link is spent"""
+    """A link sends one draft: after it the link is spent, and a second save
+    (another tab of the same link, say) saves nothing"""
     token = _create_link()
 
-    with patch.object(segment_draft_service, "MAX_SAVES", 2):
-        first = _save(client, token, _payload())
-        second = _save(client, token, _payload(base=first.get_json()["data"]["id"]))
-        assert second.status_code == 200
-        assert second.get_json()["data"]["saves"] == 2
+    first = _save(client, token, _payload())
+    assert first.status_code == 200
+    assert first.get_json()["data"]["saves"] == 1
+    assert first.get_json()["data"]["maxSaves"] == 1
 
-        assert _get(client, token).get_json()["data"] == {
-            "valid": False,
-            "reason": "exhausted",
-        }
-        third = _save(client, token, _payload(base=second.get_json()["data"]["id"]))
-        assert third.status_code == 401
+    assert _get(client, token).get_json()["data"] == {
+        "valid": False,
+        "reason": "exhausted",
+    }
+    for base in (first.get_json()["data"]["id"], None):
+        assert _save(client, token, _payload(base=base)).status_code == 401
 
-    assert len(_drafts()) == 2
+    assert len(_drafts()) == 1
 
 
 def test_get_returns_the_current_configuration(client, draft_setup):
@@ -396,13 +396,13 @@ def test_save_writes_a_draft_row(client, draft_setup):
 
 
 def test_get_starts_from_the_pending_draft(client, draft_setup):
-    """The page reloads the draft it saved"""
+    """A new link opens the draft the previous one sent"""
     token = _create_link()
     id_draft = _save(client, token, _payload()).get_json()["data"]["id"]
 
-    data = _get(client, token).get_json()["data"]
+    data = _get(client, _create_link(secret="ab" * 24)).get_json()["data"]
 
-    assert data["saves"] == 1
+    assert data["saves"] == 0
     assert data["draft"]["id"] == id_draft
     assert data["draft"]["savedAt"]
     assert data["draft"]["segments"][1] == {
@@ -431,32 +431,18 @@ def test_a_new_link_continues_the_pending_draft(client, draft_setup):
 def test_applied_or_discarded_draft_is_no_longer_pending(client, draft_setup, action):
     """After the admin closes a draft the page starts from the configuration,
     and a save based on the closed draft is refused"""
-    token = _create_link()
-    id_draft = _save(client, token, _payload()).get_json()["data"]["id"]
+    id_draft = _save(client, _create_link(), _payload()).get_json()["data"]["id"]
+    token = _create_link(secret="ab" * 24)
     _close(action, id_draft)
 
     assert _get(client, token).get_json()["data"]["draft"] is None
     stale = _save(client, token, _payload(base=id_draft))
     assert stale.status_code == 409
+    # a refused save does not spend the link
     fresh = _save(client, token, _payload(base=None))
     assert fresh.status_code == 200
-    assert _get(client, token).get_json()["data"]["draft"]["id"] == (
-        fresh.get_json()["data"]["id"]
-    )
-
-
-def test_save_on_a_draft_never_seen_is_refused(client, draft_setup):
-    """Two people with the link of the schema: the second save that did not
-    start from the first one is refused, nothing saved"""
-    token = _create_link()
-    first = _save(client, token, _payload())
-    assert first.status_code == 200
-
-    response = _save(client, token, _payload(base=None))
-
-    assert response.status_code == 409
-    assert "recarregue" in response.get_json()["message"]
-    assert len(_drafts()) == 1
+    later = _get(client, _create_link(secret="cd" * 24)).get_json()["data"]
+    assert later["draft"]["id"] == fresh.get_json()["data"]["id"]
 
 
 def test_draft_of_an_unknown_version_is_no_draft_to_start_from(client, draft_setup):
@@ -622,14 +608,15 @@ def test_audit_table_is_only_inserted_into_never_updated_or_locked(client, draft
         """Keep what the application sends to the database"""
         statements.append(" ".join(statement.split()).lower())
 
-    token = _create_link()
-    _get(client, token)
+    # a link sends one draft: this one continues the draft of a previous link
+    id_first = _save(client, _create_link(), _payload()).get_json()["data"]["id"]
+    token = _create_link(secret="ab" * 24)
     with mobile_app.app_context():
         engine = db.engine
     event.listen(engine, "before_cursor_execute", record)
     try:
-        first = _save(client, token, _payload())
-        _save(client, token, _payload(base=first.get_json()["data"]["id"]))
+        _get(client, token)
+        _save(client, token, _payload(base=id_first))
         _get(client, token)
     finally:
         event.remove(engine, "before_cursor_execute", record)
@@ -658,7 +645,8 @@ def test_draft_is_served_against_the_schema_as_it_is_now(client, draft_setup):
     id_draft = _insert(
         {
             "action": "segment_draft",
-            "link_id": int(token.split("-")[0]),
+            # sent through a previous link: this one has not sent its draft yet
+            "link_id": 0,
             "version": 1,
             "segments": [
                 {"key": "s1", "id": 1, "name": "Adulto"},

@@ -23,9 +23,10 @@ from models.requests.segment_draft_request import SegmentDraftSaveRequest
 from repository import segment_draft_repository
 from utils import status
 
-# The hospital edits and saves as often as it likes while it decides, but the
-# page is public: past this the link is spent and a new one has to be generated.
-MAX_SAVES = 200
+# A link sends one draft: the page is public, so once the hospital sends its
+# draft the link is spent, and a change asks the NoHarm team for a new link
+# (which opens that draft to continue it).
+MAX_SAVES = 1
 DRAFT_VERSION = 1
 
 # The segments a hospital can create on the page: names chosen from this list,
