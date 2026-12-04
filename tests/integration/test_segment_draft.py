@@ -577,7 +577,8 @@ SAME_NAMED_SEGMENT = 9103
 
 @pytest.fixture
 def catalog_named_segment():
-    """Two active segments (status NULL) named " adulto " and "ADULTO",
+    """Two active segments (status 1: the CI schema has the column NOT NULL)
+    named " adulto " and "ADULTO",
     removed afterwards"""
     for id_segment, name in (
         (CATALOG_NAMED_SEGMENT, " adulto "),
@@ -586,7 +587,7 @@ def catalog_named_segment():
         session.execute(
             text(
                 "INSERT INTO demo.segmento (idsegmento, nome, status, tp_segmento, cpoe) "
-                "VALUES (:id, :name, NULL, 1, false)"
+                "VALUES (:id, :name, 1, 1, false)"
             ),
             {"id": id_segment, "name": name},
         )
