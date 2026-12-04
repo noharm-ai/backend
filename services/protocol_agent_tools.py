@@ -10,6 +10,7 @@ from strands import tool
 
 from models.main import dbSession
 from models.enums import TagTypeEnum
+from models.segment import SEGMENT_STATUS_INACTIVE
 from models.requests.protocol_request import (
     ProtocolTestRequest,
     ProtocolTestSampleRequest,
@@ -206,7 +207,9 @@ def build_tools(schema: str, validate_config, normalize_config) -> list:
     @tool(
         name="list_segments",
         description=(
-            "Lista os segmentos do hospital. Retorna id e descrição. "
+            "Lista os segmentos do hospital, inativos inclusive. Retorna id, "
+            "descrição e active (false = inativo: não aparece para os usuários; "
+            "use só para entender protocolos que já o referenciam). "
             "Use o id em variáveis do tipo idSegment."
         ),
     )
@@ -215,8 +218,12 @@ def build_tools(schema: str, validate_config, normalize_config) -> list:
 
         def _list():
             return [
-                {"id": s.id, "description": s.description}
-                for s in segment_service.get_segments()
+                {
+                    "id": s.id,
+                    "description": s.description,
+                    "active": s.status != SEGMENT_STATUS_INACTIVE,
+                }
+                for s in segment_service.get_all_segments()
             ]
 
         return _run(_list)

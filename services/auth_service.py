@@ -249,7 +249,12 @@ def _auth_user(
     )
     signature = mem_signature.value if mem_signature else None
 
-    segments = db_session.query(Segment).order_by(asc(Segment.description)).all()
+    segments = (
+        db_session.query(Segment)
+        .filter(Segment.is_active())
+        .order_by(asc(Segment.description))
+        .all()
+    )
     segmentList = []
     for s in segments:
         segmentList.append(

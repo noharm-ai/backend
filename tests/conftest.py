@@ -146,6 +146,9 @@ def _cleanup():
         text("UPDATE demo.prescricao set status = '0' WHERE fkprescricao in (9199, 20)")
     )
 
+    # segments created by tests/integration/test_segment.py (ids >= 9000)
+    session.execute(text("DELETE FROM demo.segmento WHERE idsegmento >= 9000"))
+
     # the schema params record (schema_params fixture)
     session.execute(text("DELETE FROM demo.memoria WHERE tipo = 'schema-params'"))
 
