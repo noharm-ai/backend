@@ -1,5 +1,5 @@
-"""Integration tests for the prioritization filters of ``GET /prescriptions``
-(and ``POST /prescriptions``, which takes the same filters as a JSON body).
+"""Integration tests for the prioritization filters of ``POST /prescriptions``,
+which takes the filters as a JSON body (the list no longer answers GET).
 
 The pharmacist work queue is a single query built by
 ``prioritization_repository._build_base_query``: every panel filter of the
@@ -28,6 +28,7 @@ and the clinical note — are written with a follow-up ``UPDATE``.
 
 import json
 from datetime import date, datetime, timedelta
+from urllib.parse import parse_qsl
 
 import pytest
 from sqlalchemy import text
@@ -304,10 +305,29 @@ def seed_prioritization_filters():
     _cleanup()
 
 
+def _body(query: str) -> dict:
+    """Write filters given in query string form as the JSON body the list takes.
+
+    The tests below spell their filters as ``&idSegment[]=1&pending=true``, the
+    form the list read when it answered GET: ``key[]`` items become a list
+    under ``key`` and every other pair a string under its key.
+    """
+    body = {}
+
+    for key, value in parse_qsl(query.lstrip("&"), keep_blank_values=True):
+        if key.endswith("[]"):
+            body.setdefault(key[:-2], []).append(value)
+        else:
+            body[key] = value
+
+    return body
+
+
 def _ids(client, headers, query: str = "", day: str = _DATE_PARAM):
     """Prescription ids returned by the prioritization list for a single day."""
-    response = client.get(
-        f"/prescriptions?startDate={day}{query}",
+    response = client.post(
+        "/prescriptions",
+        json={"startDate": day, **_body(query)},
         headers=headers,
     )
 
@@ -604,8 +624,9 @@ class TestDateWindow:
 
     def test_a_window_over_120_days_is_rejected(self, client, analyst_headers):
         """more than 120 days would hold the database for too long [400]"""
-        response = client.get(
-            "/prescriptions?startDate=2021-01-01&endDate=2021-12-31",
+        response = client.post(
+            "/prescriptions",
+            json={"startDate": "2021-01-01", "endDate": "2021-12-31"},
             headers=analyst_headers,
         )
 
@@ -613,8 +634,8 @@ class TestDateWindow:
 
 
 class TestJsonBody:
-    """POST takes the filters as a JSON body: a long list of filters made the
-    GET URL too long for the server (414 Request-URI Too Large)"""
+    """The filters come as a JSON body: a long list of filters made the URL of
+    the old GET too long for the server (414 Request-URI Too Large)"""
 
     def _post_ids(self, client, headers, body: dict):
         """Prescription ids returned by the prioritization list posted as JSON."""
@@ -628,8 +649,8 @@ class TestJsonBody:
 
         return {int(item["idPrescription"]) for item in response.get_json()["data"]}
 
-    def test_post_filters_as_get_does(self, client, analyst_headers):
-        """lists, booleans and nulls read as the query string reads them"""
+    def test_post_reads_json_types(self, client, analyst_headers):
+        """lists, booleans, numbers and nulls filter as their string forms do"""
         assert self._post_ids(client, analyst_headers, {}) == {_MATCH, _OTHER}
         assert self._post_ids(
             client,
@@ -659,12 +680,3 @@ class TestJsonBody:
         )
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-
-def test_prioritization_requires_read_prescription(client, user_manager_headers):
-    """the work queue is closed to a role without READ_PRESCRIPTION [401]"""
-    response = client.get(
-        f"/prescriptions?startDate={_DATE_PARAM}", headers=user_manager_headers
-    )
-
-    assert response.status_code == status.HTTP_401_UNAUTHORIZED

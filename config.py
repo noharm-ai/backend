@@ -73,6 +73,26 @@ class Config:
     REDIS_HOST = getenv("REDIS_HOST") or ""
     REDIS_PORT = getenv("REDIS_PORT") or ""
 
+    # per-user request rate limit (rate_limit_service): requests per user per
+    # minute in each budget, 0 turns a budget off
+    RATE_LIMIT_ENABLED = getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+    RATE_LIMIT_DEFAULT = int(getenv("RATE_LIMIT_DEFAULT", "200"))
+    RATE_LIMIT_BULK = int(getenv("RATE_LIMIT_BULK", "600"))
+    RATE_LIMIT_INTEGRATION = int(getenv("RATE_LIMIT_INTEGRATION", "300"))
+    # the limiter counts in a redis of its own, never in the cache one:
+    # without a host the limiter is off. Development reads none of these: it
+    # cannot reach that redis and counts in memory
+    RATE_LIMIT_REDIS_HOST = getenv("RATE_LIMIT_REDIS_HOST") or ""
+    RATE_LIMIT_REDIS_PORT = getenv("RATE_LIMIT_REDIS_PORT") or "6379"
+    RATE_LIMIT_REDIS_SSL = getenv("RATE_LIMIT_REDIS_SSL", "true").lower() == "true"
+    # true when the limiter's redis speaks the cluster protocol: ElastiCache
+    # Serverless (production) supports no other client
+    RATE_LIMIT_REDIS_CLUSTER = (
+        getenv("RATE_LIMIT_REDIS_CLUSTER", "false").lower() == "true"
+    )
+    # seconds the limiter waits for redis before letting the request through
+    RATE_LIMIT_REDIS_TIMEOUT = float(getenv("RATE_LIMIT_REDIS_TIMEOUT", "0.25"))
+
     SCORES_FUNCTION_NAME = getenv("SCORES_FUNCTION_NAME", "")
     BACKEND_FUNCTION_NAME = getenv("BACKEND_FUNCTION_NAME", "")
 

@@ -12,13 +12,26 @@ from pydantic import ValidationError as PydanticValidationError
 
 from config import Config
 from exception.authorization_error import AuthorizationError
+from exception.rate_limit_error import RateLimitError
 from exception.validation_error import ValidationError
-from models.enums import NoHarmENV
+from models.enums import NoHarmENV, RateLimitBudgetEnum
 from models.main import User, db, dbSession
+from services import rate_limit_service
 from utils import logger, post_commit, status
 
 
-def api_endpoint(download_headers=None, is_admin=False):
+def api_endpoint(
+    download_headers=None,
+    is_admin=False,
+    rate_limit: RateLimitBudgetEnum = RateLimitBudgetEnum.DEFAULT,
+):
+    """Authenticated endpoint: JWT, per-user rate limit, schema, transaction
+    and the response envelope.
+
+    ``rate_limit`` names the budget the route counts against (see
+    docs/agents/rate-limit.md); a route that names none uses the default one.
+    """
+
     def wrapper(f):
         @wraps(f)
         def decorator_f(*args, **kwargs):
@@ -45,6 +58,10 @@ def api_endpoint(download_headers=None, is_admin=False):
                         }
                     )
                 )
+
+                # before the schema is set and any query runs: a request over
+                # the limit costs one redis round trip and no database work
+                rate_limit_service.check(user_id=user_context.id, budget=rate_limit)
 
                 if "user_context" in inspect.signature(f).parameters:
                     kwargs["user_context"] = user_context
@@ -124,6 +141,38 @@ def api_endpoint(download_headers=None, is_admin=False):
                     "message": "Usuário não autorizado neste recurso",
                     "code": "error.authorizationError",
                 }, status.HTTP_401_UNAUTHORIZED
+
+            except RateLimitError as e:
+                db.session.rollback()
+                db.session.close()
+                db.session.remove()
+
+                logger.backend_logger.warning(
+                    json.dumps(
+                        {
+                            "event": "rate_limited",
+                            "path": request.path,
+                            "method": request.method,
+                            "schema": user_context.schema,
+                            "user": user_context.id,
+                            "budget": e.budget,
+                            "limit": e.limit,
+                            "count": e.count,
+                        }
+                    )
+                )
+
+                return (
+                    {
+                        "status": "error",
+                        "message": "Muitas requisições em pouco tempo. "
+                        "Aguarde alguns segundos e tente novamente.",
+                        "code": "errors.tooManyRequests",
+                        "retryAfter": e.retry_after,
+                    },
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    {"Retry-After": str(e.retry_after)},
+                )
 
             except ValidationError as e:
                 db.session.rollback()

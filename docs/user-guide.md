@@ -108,7 +108,7 @@ The pharmacist's day maps onto four groups of endpoints.
 
 ```mermaid
 flowchart LR
-    A["GET /prescriptions<br/>prioritized work queue"] --> B["GET /prescriptions/{id}<br/>drugs, alerts, exams"]
+    A["POST /prescriptions<br/>prioritized work queue"] --> B["GET /prescriptions/{id}<br/>drugs, alerts, exams"]
     B --> C["PUT /intervention<br/>record a clinical intervention"]
     B --> D["POST /prescriptions/status<br/>mark as checked"]
     C --> E["POST /intervention/set-outcome<br/>record the result"]

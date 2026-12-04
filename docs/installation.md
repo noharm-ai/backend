@@ -121,7 +121,13 @@ Configuration is read from environment variables (see `config.py`).
 
 | Variable | Default | Description |
 |---|---|---|
-| `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | Cache and rate limiting |
+| `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | Cache |
+| `RATE_LIMIT_ENABLED` | `true` | Per-user rate limit switch (always off with `ENV=test`, and off without `RATE_LIMIT_REDIS_HOST`). With `ENV=development` the requests are counted in memory, without Redis |
+| `RATE_LIMIT_DEFAULT` / `RATE_LIMIT_BULK` / `RATE_LIMIT_INTEGRATION` | `200` / `600` / `300` | Requests per user per minute in each budget; `0` turns a budget off. See [`agents/rate-limit.md`](agents/rate-limit.md) |
+| `RATE_LIMIT_REDIS_HOST` / `RATE_LIMIT_REDIS_PORT` | — / `6379` | The Redis the rate limit counts in: an instance of its own, never the cache one. Without a host the rate limit is off. Not used with `ENV=development`, like the other `RATE_LIMIT_REDIS_*` |
+| `RATE_LIMIT_REDIS_SSL` | `true` | TLS on the rate limit's Redis connection; `false` only for an instance without in-transit encryption |
+| `RATE_LIMIT_REDIS_CLUSTER` | `false` | `true` when the rate limit's Redis speaks the cluster protocol. Production uses ElastiCache Serverless, which supports no other client |
+| `RATE_LIMIT_REDIS_TIMEOUT` | `0.25` | Seconds the rate limit waits for Redis before letting the request through |
 | `ENCRYPTION_KEY` | — | Fernet key for sensitive data at rest |
 | `API_KEY` | — | Shared key for internal service-to-service calls |
 | `APP_URL` / `APP_DOMAIN` | — | Public frontend URL and cookie domain |
