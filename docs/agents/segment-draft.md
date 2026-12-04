@@ -11,7 +11,7 @@ Every side meets in `public.schema_config_audit`, `tp_audit = 13` (`SchemaConfig
 | link | admin (`POST /api/segments/draft-link`) | `action = create_segment_draft_link`, `token_hash` (sha256 hex of the secret), `expires_at` (ISO 8601 UTC) |
 | revoked | admin (`POST /api/segments/draft-link/revoke`) | `action = revoke_segment_draft_link`, `link_id` |
 | draft | backend, every save of the page | `action = segment_draft`, `link_id`, `version = 1`, `segments`, `assignments`, `note` (below) |
-| applied | admin, when the staff applies a draft | `action = apply_segment_draft`, `draft_id`, `link_id`, and a summary (`created`, `renamed`, `moved`) |
+| applied | admin, when the staff applies a draft | `action = apply_segment_draft`, `draft_id`, `link_id`, and a summary (`created`, `renamed`, `moved`); when the staff edited the draft in the review before applying: `edited = true` and the `segments` / `assignments` applied (the draft row itself is never changed) |
 | discarded | admin, when the staff discards a draft | `action = discard_segment_draft`, `draft_id`, `link_id` |
 
 - **Token** = `<id of the link row>-<secret>`, `secret = secrets.token_hex(24)` (48 hex). Only the hash is stored; the id finds the row by primary key and the secret is compared in constant time. Same format as the getname validation link
