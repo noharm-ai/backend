@@ -73,6 +73,15 @@ class Config:
     REDIS_HOST = getenv("REDIS_HOST") or ""
     REDIS_PORT = getenv("REDIS_PORT") or ""
 
+    # per-user request rate limit (rate_limit_service): requests per user per
+    # minute in each budget, 0 turns a budget off
+    RATE_LIMIT_ENABLED = getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+    RATE_LIMIT_DEFAULT = int(getenv("RATE_LIMIT_DEFAULT", "200"))
+    RATE_LIMIT_BULK = int(getenv("RATE_LIMIT_BULK", "600"))
+    RATE_LIMIT_INTEGRATION = int(getenv("RATE_LIMIT_INTEGRATION", "300"))
+    # seconds the limiter waits for redis before letting the request through
+    RATE_LIMIT_REDIS_TIMEOUT = float(getenv("RATE_LIMIT_REDIS_TIMEOUT", "0.25"))
+
     SCORES_FUNCTION_NAME = getenv("SCORES_FUNCTION_NAME", "")
     BACKEND_FUNCTION_NAME = getenv("BACKEND_FUNCTION_NAME", "")
 

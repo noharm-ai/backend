@@ -122,6 +122,9 @@ Configuration is read from environment variables (see `config.py`).
 | Variable | Default | Description |
 |---|---|---|
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | Cache and rate limiting |
+| `RATE_LIMIT_ENABLED` | `true` | Per-user rate limit switch (always off with `ENV=test`) |
+| `RATE_LIMIT_DEFAULT` / `RATE_LIMIT_BULK` / `RATE_LIMIT_INTEGRATION` | `200` / `600` / `300` | Requests per user per minute in each budget; `0` turns a budget off. See [`agents/rate-limit.md`](agents/rate-limit.md) |
+| `RATE_LIMIT_REDIS_TIMEOUT` | `0.25` | Seconds the rate limit waits for Redis before letting the request through |
 | `ENCRYPTION_KEY` | — | Fernet key for sensitive data at rest |
 | `API_KEY` | — | Shared key for internal service-to-service calls |
 | `APP_URL` / `APP_DOMAIN` | — | Public frontend URL and cookie domain |

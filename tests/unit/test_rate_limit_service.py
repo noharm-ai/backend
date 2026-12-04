@@ -1,0 +1,289 @@
+"""Unit tests for ``rate_limit_service``.
+
+The limiter counts the requests of each user in fixed one-minute windows, in
+redis, and refuses the ones above the limit of the route's budget. Redis is
+replaced with an in-memory fake that implements only what the limiter uses
+(a pipeline with ``incr`` and ``expire``), and the clocks are patched, so each
+rule can be driven directly:
+
+* a user is refused from the request after the limit on, until the next minute;
+* users and budgets are counted apart;
+* a redis failure never blocks a request, and pauses the limiter so the
+  timeout is not paid again on every request;
+* the limiter is off in the test environment, with ``RATE_LIMIT_ENABLED`` off
+  and for a budget whose limit is 0.
+"""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
+from exception.rate_limit_error import RateLimitError
+from models.enums import NoHarmENV, RateLimitBudgetEnum
+from services import rate_limit_service
+
+# 12:00:20 of some day: 40 seconds before the minute ends
+_NOW = 1_800_000_020.0
+
+
+class _FakePipeline:
+    """The two commands the limiter sends, applied when executed."""
+
+    def __init__(self, store):
+        self._store = store
+        self._commands = []
+
+    def incr(self, key):
+        """Queue an INCR"""
+        self._commands.append(("incr", key))
+
+    def expire(self, key, seconds):
+        """Queue an EXPIRE"""
+        self._commands.append(("expire", key, seconds))
+
+    def execute(self):
+        """Run the queued commands and return their results, in order"""
+        return [self._store.run(command) for command in self._commands]
+
+
+class _FakeRedis:
+    """Counters and their ttl, in memory."""
+
+    def __init__(self):
+        self.counters = {}
+        self.ttl = {}
+        self.round_trips = 0
+        self.error = None
+
+    def pipeline(self, transaction=True):
+        """Open a pipeline, failing first when an error was armed"""
+        assert transaction is False
+        self.round_trips += 1
+        if self.error is not None:
+            raise self.error
+        return _FakePipeline(self)
+
+    def run(self, command):
+        """Apply one command"""
+        if command[0] == "incr":
+            self.counters[command[1]] = self.counters.get(command[1], 0) + 1
+            return self.counters[command[1]]
+
+        self.ttl[command[1]] = command[2]
+        return True
+
+
+@pytest.fixture
+def fake_redis():
+    """The limiter switched on, counting in a fake redis, with a limit of 3"""
+    fake = _FakeRedis()
+    config = rate_limit_service.Config
+
+    with patch.object(config, "ENV", NoHarmENV.DEVELOPMENT.value), patch.object(
+        config, "RATE_LIMIT_ENABLED", True
+    ), patch.object(config, "RATE_LIMIT_DEFAULT", 3), patch.object(
+        config, "RATE_LIMIT_BULK", 5
+    ), patch.object(
+        config, "RATE_LIMIT_INTEGRATION", 4
+    ), patch.object(
+        rate_limit_service, "_get_client", return_value=fake
+    ), patch.object(
+        rate_limit_service, "_paused_until", 0.0
+    ), patch.object(
+        rate_limit_service.logger, "backend_logger"
+    ):
+        yield fake
+
+
+@pytest.fixture
+def clock():
+    """The wall clock and the monotonic clock, both movable by the test"""
+    state = MagicMock(now=_NOW, monotonic=1000.0)
+
+    with patch.object(
+        rate_limit_service.time, "time", side_effect=lambda: state.now
+    ), patch.object(
+        rate_limit_service.time, "monotonic", side_effect=lambda: state.monotonic
+    ):
+        yield state
+
+
+def _check(user_id=42, budget=RateLimitBudgetEnum.DEFAULT, times=1):
+    """Count ``times`` requests of the user"""
+    for _ in range(times):
+        rate_limit_service.check(user_id=user_id, budget=budget)
+
+
+# --------------------------------------------------------------------------
+# counting
+# --------------------------------------------------------------------------
+
+
+def test_requests_up_to_the_limit_go_through(fake_redis, clock):
+    """The limit itself is still allowed"""
+    _check(times=3)
+
+    assert list(fake_redis.counters.values()) == [3]
+
+
+def test_the_request_after_the_limit_is_refused(fake_redis, clock):
+    """The error says how long to wait and what was exceeded"""
+    _check(times=3)
+
+    with pytest.raises(RateLimitError) as refused:
+        _check()
+
+    assert refused.value.retry_after == 40
+    assert refused.value.limit == 3
+    assert refused.value.count == 4
+    assert refused.value.budget == "default"
+
+
+def test_the_wait_is_never_shorter_than_a_second(fake_redis, clock):
+    """At the very end of the minute the client is still told to wait"""
+    clock.now = _NOW + 39.9
+    _check(times=3)
+
+    with pytest.raises(RateLimitError) as refused:
+        _check()
+
+    assert refused.value.retry_after == 1
+
+
+def test_the_next_minute_starts_from_zero(fake_redis, clock):
+    """A fixed window: the count does not carry over"""
+    _check(times=3)
+    clock.now = _NOW + 40
+
+    _check(times=3)
+
+    assert sorted(fake_redis.counters.values()) == [3, 3]
+
+
+def test_each_user_has_its_own_count(fake_redis, clock):
+    """One user at the limit does not block another"""
+    _check(user_id=42, times=3)
+
+    _check(user_id=43, times=3)
+
+
+def test_each_budget_has_its_own_count_and_limit(fake_redis, clock):
+    """A bulk action does not eat the default budget, and has a higher limit"""
+    _check(budget=RateLimitBudgetEnum.DEFAULT, times=3)
+
+    _check(budget=RateLimitBudgetEnum.BULK, times=5)
+
+    with pytest.raises(RateLimitError) as refused:
+        _check(budget=RateLimitBudgetEnum.BULK)
+
+    assert refused.value.limit == 5
+    assert refused.value.budget == "bulk"
+
+
+def test_a_counter_expires_by_itself(fake_redis, clock):
+    """Every key gets a ttl longer than its window"""
+    _check()
+
+    assert list(fake_redis.ttl.values()) == [120]
+
+
+def test_a_request_costs_one_round_trip(fake_redis, clock):
+    """INCR and EXPIRE travel in the same pipeline"""
+    _check(times=2)
+
+    assert fake_redis.round_trips == 2
+
+
+# --------------------------------------------------------------------------
+# redis failures
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error", [RedisConnectionError("unreachable"), RedisTimeoutError("too slow")]
+)
+def test_a_redis_failure_lets_the_request_through(fake_redis, clock, error):
+    """The limiter fails open: redis down must not stop the pharmacist"""
+    fake_redis.error = error
+
+    _check()
+
+
+def test_a_redis_failure_pauses_the_limiter(fake_redis, clock):
+    """The timeout is paid once, not again on every request"""
+    fake_redis.error = RedisTimeoutError("too slow")
+
+    _check(times=5)
+
+    assert fake_redis.round_trips == 1
+
+
+def test_the_limiter_comes_back_after_the_pause(fake_redis, clock):
+    """Once the pause is over redis is tried again"""
+    fake_redis.error = RedisTimeoutError("too slow")
+    _check()
+    fake_redis.error = None
+
+    clock.monotonic += rate_limit_service.FAILURE_PAUSE_SECONDS - 1
+    _check()
+    assert fake_redis.round_trips == 1
+
+    clock.monotonic += 1
+    _check()
+    assert fake_redis.round_trips == 2
+
+
+# --------------------------------------------------------------------------
+# switches
+# --------------------------------------------------------------------------
+
+
+def test_nothing_is_counted_in_the_test_environment(fake_redis, clock):
+    """Tests have no redis: the limiter is off there"""
+    with patch.object(rate_limit_service.Config, "ENV", NoHarmENV.TEST.value):
+        _check(times=10)
+
+    assert fake_redis.round_trips == 0
+
+
+def test_nothing_is_counted_when_the_limiter_is_disabled(fake_redis, clock):
+    """RATE_LIMIT_ENABLED=false is the switch to turn it off in production"""
+    with patch.object(rate_limit_service.Config, "RATE_LIMIT_ENABLED", False):
+        _check(times=10)
+
+    assert fake_redis.round_trips == 0
+
+
+def test_a_budget_with_limit_zero_is_not_counted(fake_redis, clock):
+    """0 turns one budget off and leaves the others on"""
+    with patch.object(rate_limit_service.Config, "RATE_LIMIT_INTEGRATION", 0):
+        _check(budget=RateLimitBudgetEnum.INTEGRATION, times=10)
+
+    assert fake_redis.round_trips == 0
+
+
+def test_every_budget_has_a_limit():
+    """A new budget without a limit would fail on its first request"""
+    for budget in RateLimitBudgetEnum:
+        assert isinstance(rate_limit_service.get_limit(budget), int)
+
+
+# --------------------------------------------------------------------------
+# client
+# --------------------------------------------------------------------------
+
+
+def test_the_client_gives_up_fast_and_does_not_retry():
+    """redis-py retries with backoff by default: too slow for a per-request check"""
+    with patch.object(rate_limit_service, "_client", None), patch.object(
+        rate_limit_service.Config, "RATE_LIMIT_REDIS_TIMEOUT", 0.25
+    ):
+        client = rate_limit_service._get_client()
+
+    kwargs = client.connection_pool.connection_kwargs
+
+    assert kwargs["socket_timeout"] == 0.25
+    assert kwargs["socket_connect_timeout"] == 0.25
+    assert kwargs["retry"].get_retries() == 0
