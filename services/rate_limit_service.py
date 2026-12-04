@@ -55,6 +55,19 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
 
     if counts_in_memory():
         count = _count_in_memory(key=key, window=window)
+        logger.backend_logger.debug(
+            json.dumps(
+                {
+                    "event": "rate_limit_count",
+                    "store": "memory",
+                    "user": user_id,
+                    "budget": budget.value,
+                    "count": count,
+                    "limit": limit,
+                    "resets_in": _seconds_to_next_window(now),
+                }
+            )
+        )
     else:
         count = _count_in_redis(key=key)
 
@@ -111,6 +124,16 @@ def _count_in_memory(key: str, window: int) -> int:
 
     with _memory_lock:
         if window != _memory_window:
+            if _memory_counters:
+                logger.backend_logger.debug(
+                    json.dumps(
+                        {
+                            "event": "rate_limit_window_reset",
+                            "store": "memory",
+                            "counters": dict(_memory_counters),
+                        }
+                    )
+                )
             _memory_counters.clear()
             _memory_window = window
 
