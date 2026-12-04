@@ -17,6 +17,7 @@ rule can be driven directly:
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redis.connection import SSLConnection
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -287,3 +288,33 @@ def test_the_client_gives_up_fast_and_does_not_retry():
     assert kwargs["socket_timeout"] == 0.25
     assert kwargs["socket_connect_timeout"] == 0.25
     assert kwargs["retry"].get_retries() == 0
+
+
+def test_the_client_connects_to_the_limiters_own_redis():
+    """The counters live apart from the cache: its host is never the target"""
+    with patch.object(rate_limit_service, "_client", None), patch.object(
+        rate_limit_service.Config, "REDIS_HOST", "cache.example.com"
+    ), patch.object(
+        rate_limit_service.Config, "RATE_LIMIT_REDIS_HOST", "limiter.example.com"
+    ), patch.object(
+        rate_limit_service.Config, "RATE_LIMIT_REDIS_PORT", "6380"
+    ):
+        client = rate_limit_service._get_client()
+
+    kwargs = client.connection_pool.connection_kwargs
+
+    assert kwargs["host"] == "limiter.example.com"
+    assert kwargs["port"] == "6380"
+
+
+@pytest.mark.parametrize("ssl", [True, False])
+def test_the_client_follows_the_ssl_switch(ssl):
+    """An instance without in-transit encryption is reached without TLS"""
+    with patch.object(rate_limit_service, "_client", None), patch.object(
+        rate_limit_service.Config, "RATE_LIMIT_REDIS_SSL", ssl
+    ):
+        client = rate_limit_service._get_client()
+
+    is_ssl = issubclass(client.connection_pool.connection_class, SSLConnection)
+
+    assert is_ssl is ssl

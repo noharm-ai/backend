@@ -99,20 +99,22 @@ def _seconds_to_next_window(now: float) -> int:
 
 
 def _get_client():
-    """Return the limiter's own redis client.
+    """Return the limiter's own redis client, on the limiter's own redis.
 
-    The cache client waits 2s and retries: fine for a cache read, too much for
-    a check that runs on every request. This one gives up fast and only once.
+    The counters live apart from the cache (RATE_LIMIT_REDIS_HOST), so neither
+    load nor a failure of one reaches the other. The cache client also waits
+    2s and retries: fine for a cache read, too much for a check that runs on
+    every request. This one gives up fast and only once.
     """
     global _client  # pylint: disable=global-statement
 
     if _client is None:
         _client = redis.StrictRedis(
-            host=Config.REDIS_HOST,
-            port=Config.REDIS_PORT,
+            host=Config.RATE_LIMIT_REDIS_HOST,
+            port=Config.RATE_LIMIT_REDIS_PORT,
             db=0,
             decode_responses=True,
-            ssl=True,
+            ssl=Config.RATE_LIMIT_REDIS_SSL,
             ssl_cert_reqs=redis_cert_reqs(Config.ENV),
             socket_timeout=Config.RATE_LIMIT_REDIS_TIMEOUT,
             socket_connect_timeout=Config.RATE_LIMIT_REDIS_TIMEOUT,

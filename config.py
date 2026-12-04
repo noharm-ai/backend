@@ -79,6 +79,12 @@ class Config:
     RATE_LIMIT_DEFAULT = int(getenv("RATE_LIMIT_DEFAULT", "200"))
     RATE_LIMIT_BULK = int(getenv("RATE_LIMIT_BULK", "600"))
     RATE_LIMIT_INTEGRATION = int(getenv("RATE_LIMIT_INTEGRATION", "300"))
+    # the limiter counts in a redis of its own, apart from the cache one;
+    # without a host of its own (development: a single local redis) it uses
+    # REDIS_HOST / REDIS_PORT
+    RATE_LIMIT_REDIS_HOST = getenv("RATE_LIMIT_REDIS_HOST") or REDIS_HOST
+    RATE_LIMIT_REDIS_PORT = getenv("RATE_LIMIT_REDIS_PORT") or REDIS_PORT
+    RATE_LIMIT_REDIS_SSL = getenv("RATE_LIMIT_REDIS_SSL", "true").lower() == "true"
     # seconds the limiter waits for redis before letting the request through
     RATE_LIMIT_REDIS_TIMEOUT = float(getenv("RATE_LIMIT_REDIS_TIMEOUT", "0.25"))
 
