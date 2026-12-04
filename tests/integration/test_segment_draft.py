@@ -498,6 +498,63 @@ def test_existing_segments_keep_their_names(client, draft_setup):
     ]
 
 
+# a segment of the test (ids >= 9000 are removed by conftest)
+INACTIVE_SEGMENT = 9101
+
+
+@pytest.fixture
+def inactive_segment():
+    """An inactive segment (status 0) of the schema, removed afterwards"""
+    session.execute(
+        text(
+            "INSERT INTO demo.segmento (idsegmento, nome, status, tp_segmento, cpoe) "
+            "VALUES (:id, 'ZZTEST Segmento Inativo', 0, 1, false)"
+        ),
+        {"id": INACTIVE_SEGMENT},
+    )
+    session_commit()
+    yield
+    session.execute(
+        text("DELETE FROM demo.segmento WHERE idsegmento = :id"),
+        {"id": INACTIVE_SEGMENT},
+    )
+    session_commit()
+
+
+def test_inactive_segment_is_out_of_the_page(client, draft_setup, inactive_segment):
+    """An inactive segment is not offered, a draft naming it is refused, and
+    a stored draft that names it (inactivated after the send) loses it"""
+    token = _create_link()
+
+    data = _get(client, token).get_json()["data"]
+    assert INACTIVE_SEGMENT not in {s["id"] for s in data["segments"]}
+
+    payload = _payload(
+        segments=[{"key": "s9", "id": INACTIVE_SEGMENT, "name": "Adulto"}],
+        assignments=[
+            _assignment(id_department, "s9") for _, id_department in DEPARTMENTS
+        ],
+    )
+    assert _save(client, token, payload).status_code == 400
+
+    _insert(
+        {
+            "action": "segment_draft",
+            "link_id": 0,
+            "version": 1,
+            "segments": [
+                {"key": "s1", "id": 1, "name": "Adulto"},
+                {"key": "s9", "id": INACTIVE_SEGMENT, "name": "Pediátrico"},
+            ],
+            "assignments": [_assignment(1, "s1"), _assignment(2, "s9")],
+            "note": None,
+        }
+    )
+    draft = _get(client, token).get_json()["data"]["draft"]
+    assert [s["key"] for s in draft["segments"]] == ["s1"]
+    assert _assignment(2, None) in draft["assignments"]
+
+
 def _assignment(id_department: int, segment: str | None):
     """One assignment of the demo hospital"""
     return {"idHospital": 1, "idDepartment": id_department, "segment": segment}

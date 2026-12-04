@@ -158,9 +158,13 @@ def list_departments(schema: str) -> list[Department]:
 
 
 def list_segments(schema: str) -> list[Segment]:
-    """The segments of a schema"""
+    """The active segments of a schema: the page never offers an inactive one,
+    and a draft that names one is refused or, when served, loses it"""
     return _in_schema(
-        db.session.query(Segment).order_by(Segment.description), schema
+        db.session.query(Segment)
+        .filter(Segment.is_active())
+        .order_by(Segment.description),
+        schema,
     ).all()
 
 
