@@ -1,12 +1,14 @@
 """Service: per-user request rate limit.
 
-Counts the requests of each user in fixed one-minute windows, in redis, and
-refuses the ones above the limit of the route's budget (RateLimitBudgetEnum).
+Counts the requests of each user in fixed one-minute windows, in redis (in
+memory in development), and refuses the ones above the limit of the route's
+budget (RateLimitBudgetEnum).
 Called by @api_endpoint right after authentication, before any database work.
 The rules are in docs/agents/rate-limit.md.
 """
 
 import json
+import threading
 import time
 
 import redis
@@ -30,6 +32,11 @@ FAILURE_PAUSE_SECONDS = 30
 _client = None
 _paused_until = 0.0
 
+# development only: the counters of the current minute, in this process
+_memory_counters: dict[str, int] = {}
+_memory_window = None
+_memory_lock = threading.Lock()
+
 
 def check(user_id: int, budget: RateLimitBudgetEnum):
     """Count one request of the user against the budget.
@@ -38,24 +45,44 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
     current minute. A failure of the limiter never blocks: whatever goes
     wrong while counting, the request goes through.
     """
-    global _paused_until  # pylint: disable=global-statement
-
     limit = get_limit(budget)
     if not is_enabled() or limit <= 0:
-        return
-
-    if time.monotonic() < _paused_until:
         return
 
     now = time.time()
     window = int(now // WINDOW_SECONDS)
     key = f"ratelimit:{budget.value}:{user_id}:{window}"
 
+    if counts_in_memory():
+        count = _count_in_memory(key=key, window=window)
+    else:
+        count = _count_in_redis(key=key)
+
+    if count is not None and count > limit:
+        raise RateLimitError(
+            retry_after=_seconds_to_next_window(now),
+            limit=limit,
+            count=count,
+            budget=budget.value,
+        )
+
+
+def _count_in_redis(key: str) -> int | None:
+    """Count the request in the limiter's redis.
+
+    Returns None when it could not be counted: the limiter then stays off for
+    FAILURE_PAUSE_SECONDS in this container.
+    """
+    global _paused_until  # pylint: disable=global-statement
+
+    if time.monotonic() < _paused_until:
+        return None
+
     try:
         pipeline = _get_client().pipeline(transaction=False)
         pipeline.incr(key)
         pipeline.expire(key, KEY_TTL_SECONDS)
-        count = pipeline.execute()[0]
+        return pipeline.execute()[0]
     except Exception as error:  # pylint: disable=broad-exception-caught
         # every failure, not only RedisError: the cluster client raises errors
         # outside that hierarchy (RedisClusterException when no node answers),
@@ -71,15 +98,35 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
                 }
             )
         )
-        return
+        return None
 
-    if count > limit:
-        raise RateLimitError(
-            retry_after=_seconds_to_next_window(now),
-            limit=limit,
-            count=count,
-            budget=budget.value,
-        )
+
+def _count_in_memory(key: str, window: int) -> int:
+    """Count the request in this process (development).
+
+    Only the current minute is kept: the counters of the previous one are
+    dropped when the minute changes.
+    """
+    global _memory_window  # pylint: disable=global-statement
+
+    with _memory_lock:
+        if window != _memory_window:
+            _memory_counters.clear()
+            _memory_window = window
+
+        _memory_counters[key] = _memory_counters.get(key, 0) + 1
+
+        return _memory_counters[key]
+
+
+def counts_in_memory() -> bool:
+    """Tell whether this environment counts in memory instead of redis.
+
+    Development cannot reach the limiter's redis (it lives inside the VPC), so
+    there the limiter never connects to one: it counts in the process, which
+    is enough for a single local server and is lost when it restarts.
+    """
+    return Config.ENV == NoHarmENV.DEVELOPMENT.value
 
 
 def is_enabled() -> bool:

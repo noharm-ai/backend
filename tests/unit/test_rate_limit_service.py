@@ -83,7 +83,7 @@ def fake_redis():
     fake = _FakeRedis()
     config = rate_limit_service.Config
 
-    with patch.object(config, "ENV", NoHarmENV.DEVELOPMENT.value), patch.object(
+    with patch.object(config, "ENV", NoHarmENV.PRODUCTION.value), patch.object(
         config, "RATE_LIMIT_ENABLED", True
     ), patch.object(config, "RATE_LIMIT_DEFAULT", 3), patch.object(
         config, "RATE_LIMIT_BULK", 5
@@ -254,6 +254,73 @@ def test_the_limiter_comes_back_after_the_pause(fake_redis, clock):
     clock.monotonic += 1
     _check()
     assert fake_redis.round_trips == 2
+
+
+# --------------------------------------------------------------------------
+# development: in memory, never redis
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def development(fake_redis, clock):
+    """The limiter as it runs on a developer's machine, with empty counters"""
+    with patch.object(
+        rate_limit_service.Config, "ENV", NoHarmENV.DEVELOPMENT.value
+    ), patch.object(rate_limit_service, "_memory_counters", {}), patch.object(
+        rate_limit_service, "_memory_window", None
+    ):
+        yield fake_redis
+
+
+def test_development_counts_without_redis(development, clock):
+    """That environment cannot reach the limiter's redis: it is never called"""
+    with patch.object(rate_limit_service, "_get_client") as get_client:
+        _check(times=3)
+
+    get_client.assert_not_called()
+    assert development.round_trips == 0
+    assert list(rate_limit_service._memory_counters.values()) == [3]
+
+
+def test_development_refuses_over_the_limit(development, clock):
+    """Same limits and same error as with redis"""
+    _check(times=3)
+
+    with pytest.raises(RateLimitError) as refused:
+        _check()
+
+    assert refused.value.count == 4
+    assert refused.value.limit == 3
+    assert refused.value.retry_after == 40
+
+
+def test_development_counts_each_user_and_budget_apart(development, clock):
+    """One counter per user and budget, as the redis keys"""
+    _check(user_id=1, times=3)
+    _check(user_id=2, times=3)
+    _check(user_id=1, budget=RateLimitBudgetEnum.BULK, times=5)
+
+    assert sorted(rate_limit_service._memory_counters.values()) == [3, 3, 5]
+
+
+def test_development_keeps_only_the_current_minute(development, clock):
+    """A new minute starts from zero and drops the counters of the last one"""
+    _check(user_id=1, times=3)
+    _check(user_id=2, times=2)
+
+    clock.now += 60
+    _check(user_id=1)
+
+    assert list(rate_limit_service._memory_counters.values()) == [1]
+
+
+def test_development_ignores_a_paused_redis(development, clock):
+    """The pause after a redis failure belongs to the redis path only"""
+    with patch.object(rate_limit_service, "_paused_until", clock.monotonic + 30):
+        _check(times=3)
+
+        with pytest.raises(RateLimitError):
+            _check()
 
 
 # --------------------------------------------------------------------------

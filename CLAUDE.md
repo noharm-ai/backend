@@ -51,7 +51,7 @@ if feature_service.has_feature(FeatureEnum.FEATURE_NAME):
 - **Driver:** psycopg2. SQLAlchemy 2.1 maps a bare `postgresql://` URL to psycopg (version 3), so `app/flask_config.py` (`with_psycopg2`) pins the driver on every connection string. The connection strings in the environments need no driver. Don't switch to psycopg 3 without fixing what it rejects: model types that differ from the column (e.g. `presmed.slagrupamento` is `bigint`, declared `String(1)`), ids arriving as strings compared with `bigint` columns, and `IN :tuple` binds
 - **Report database** (bind `report`, for reporting/analytics queries): secret `SECRET_ID_DB_REPORT` (default `prod/replica/postgres-readonly`), database `REPORT_DB_NAME` (default `DB_NAME`); with the development opt-out, `REPORT_CONNECTION_STRING` (defaults to `POTGRESQL_CONNECTION_STRING`)
 - **Pool:** size 20, max overflow 30, recycle 250s, pre-ping. Long-running queries can exhaust it
-- **Redis** (`Config.REDIS_HOST`, `Config.REDIS_PORT`): caching, temporary data. SSL, **2s timeout**: don't use it for longer operations. The rate limit counts in a redis of its own (`RATE_LIMIT_REDIS_HOST`), with its own client and a shorter timeout (see Domain Rules)
+- **Redis** (`Config.REDIS_HOST`, `Config.REDIS_PORT`): caching, temporary data. SSL, **2s timeout**: don't use it for longer operations. The rate limit counts in a redis of its own (`RATE_LIMIT_REDIS_HOST`; in memory in development, which cannot reach it), with its own client and a shorter timeout (see Domain Rules)
 - **No migrations tool** (no Alembic): change the models in `models/`, write the SQL by hand, test in a development schema first, coordinate with the DBA for production
 
 ## Configuration
