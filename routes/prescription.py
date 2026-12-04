@@ -7,6 +7,8 @@ from werkzeug.datastructures import MultiDict
 from markupsafe import escape as escape_html
 
 from decorators.api_endpoint_decorator import api_endpoint
+from exception.validation_error import ValidationError
+from models.enums import RateLimitBudgetEnum
 from models.requests.allergy_request import AllergySubstanceRequest
 from models.requests.interaction_trace_request import InteractionTraceRequest
 from models.requests.prioritization_request import PrioritizationRequest
@@ -19,6 +21,7 @@ from services import (
     prescription_view_service,
     prioritization_service,
 )
+from utils import status
 
 app_pres = Blueprint("app_pres", __name__)
 
@@ -28,15 +31,22 @@ app_pres = Blueprint("app_pres", __name__)
 def get_prescriptions():
     """Prioritize prescriptions.
 
-    The filters come as query string (GET) or as a JSON body (POST). The
-    frontend posts them: a long list of filters makes the URL too long for the
-    server (414 Request-URI Too Large).
+    The filters come as a JSON body: a long list of filters makes a query
+    string too long for the server (414 Request-URI Too Large).
+
+    The list used to answer GET too. No NoHarm client lists with it anymore,
+    so it is refused. GET stays routed only to be refused here, as the logged
+    user: a method without a route falls into the global handler, which
+    answers 500 and logs a stack trace on every call.
     """
-    args = (
-        _json_body_to_args(request.get_json(silent=True) or {})
-        if request.method == "POST"
-        else request.args
-    )
+    if request.method != "POST":
+        raise ValidationError(
+            "Método não permitido: a lista de prescrições é consultada por POST",
+            "errors.methodNotAllowed",
+            status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    args = _json_body_to_args(request.get_json(silent=True) or {})
 
     return prioritization_service.get_prioritization_list(
         _build_prioritization_request(args)
@@ -44,10 +54,10 @@ def get_prescriptions():
 
 
 def _json_body_to_args(body: dict) -> MultiDict:
-    """Turn the JSON body into the query string shape the GET reads.
+    """Turn the JSON body into the args shape the request builder reads.
 
-    A list goes under ``key[]`` (as axios writes it in the query string) and a
-    scalar under ``key``; ``null`` is left out, so both methods filter alike.
+    A list goes under ``key[]`` and a scalar under ``key`` (the shape of a
+    query string, which the builder was written for); ``null`` is left out.
     """
     args = MultiDict()
 
@@ -229,7 +239,7 @@ def setPrescriptionData(idPrescription):
 
 
 @app_pres.route("/prescriptions/status", methods=["POST"])
-@api_endpoint()
+@api_endpoint(rate_limit=RateLimitBudgetEnum.BULK)
 def setPrescriptionStatus():
     data = request.get_json()
 

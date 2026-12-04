@@ -10,7 +10,9 @@ Every route in the application is wrapped in ``@api_endpoint()``, which owns:
 * the response envelope — ``{"status", "data"}`` on success, ``{"status",
   "message", "code"}`` on failure, each with its HTTP status;
 * the authorization backstop — a handler that never went through
-  ``@has_permission`` is refused rather than served.
+  ``@has_permission`` is refused rather than served;
+* the per-user rate limit — a request over the limit of the route's budget is
+  answered with 429 before any database work.
 
 These are unit tests: ``db``, ``dbSession``, ``User`` and the JWT helpers are
 replaced with mocks so each branch can be driven directly, and the decorated
@@ -33,8 +35,9 @@ from config import Config
 from decorators import api_endpoint_decorator
 from decorators.api_endpoint_decorator import api_endpoint
 from exception.authorization_error import AuthorizationError
+from exception.rate_limit_error import RateLimitError
 from exception.validation_error import ValidationError
-from models.enums import NoHarmENV
+from models.enums import NoHarmENV, RateLimitBudgetEnum
 from mobile import app
 from utils import post_commit, status
 
@@ -567,3 +570,111 @@ def test_a_request_that_failed_before_authentication_logs_an_undefined_user():
 
     assert complete[0]["schema"] == "undefined"
     assert complete[0]["user"] == "undefined"
+
+
+# --------------------------------------------------------------------------
+# rate limit
+# --------------------------------------------------------------------------
+
+
+def _over_the_limit(budget="default"):
+    """The error the limiter raises for a user over the budget's limit."""
+    return RateLimitError(retry_after=17, limit=200, count=201, budget=budget)
+
+
+def test_a_route_counts_against_the_default_budget():
+    """A route that names no budget is counted in the default one, by user id."""
+
+    @api_endpoint()
+    def handler():
+        return None
+
+    with patch.object(api_endpoint_decorator.rate_limit_service, "check") as check:
+        _run(handler, user=_user(id=42))
+
+    check.assert_called_once_with(user_id=42, budget=RateLimitBudgetEnum.DEFAULT)
+
+
+def test_a_route_counts_against_the_budget_it_names():
+    """``rate_limit`` picks the budget the route's requests are counted in."""
+
+    @api_endpoint(rate_limit=RateLimitBudgetEnum.BULK)
+    def handler():
+        return None
+
+    with patch.object(api_endpoint_decorator.rate_limit_service, "check") as check:
+        _run(handler)
+
+    check.assert_called_once_with(user_id=42, budget=RateLimitBudgetEnum.BULK)
+
+
+def test_a_request_over_the_limit_is_answered_with_429_and_the_wait():
+    """The envelope carries the wait, also sent as the Retry-After header."""
+
+    @api_endpoint()
+    def handler():
+        return None
+
+    with patch.object(
+        api_endpoint_decorator.rate_limit_service,
+        "check",
+        side_effect=_over_the_limit(),
+    ):
+        (body, http_status, headers), _ = _run(handler)
+
+    assert http_status == status.HTTP_429_TOO_MANY_REQUESTS
+    assert body["status"] == "error"
+    assert body["code"] == "errors.tooManyRequests"
+    assert body["retryAfter"] == 17
+    assert headers == {"Retry-After": "17"}
+
+
+def test_a_request_over_the_limit_never_reaches_the_handler_or_the_schema():
+    """Refused before any database work: no schema switch, no commit."""
+    calls = []
+
+    @api_endpoint()
+    def handler():
+        calls.append("handler")
+
+    with patch.object(
+        api_endpoint_decorator.rate_limit_service,
+        "check",
+        side_effect=_over_the_limit(),
+    ):
+        _, mocks = _run(handler)
+
+    assert calls == []
+    mocks.db_session.setSchema.assert_not_called()
+    mocks.db.session.commit.assert_not_called()
+
+
+def test_a_request_over_the_limit_is_logged_with_its_budget():
+    """The ``rate_limited`` event is what the CloudWatch alarm counts."""
+
+    @api_endpoint(rate_limit=RateLimitBudgetEnum.BULK)
+    def handler():
+        return None
+
+    with patch.object(
+        api_endpoint_decorator.rate_limit_service,
+        "check",
+        side_effect=_over_the_limit(budget="bulk"),
+    ):
+        _, mocks = _run(handler, path="/some/endpoint", method="POST")
+
+    events = [json.loads(call.args[0]) for call in mocks.logger.warning.call_args_list]
+    limited = [e for e in events if e.get("event") == "rate_limited"]
+
+    assert limited == [
+        {
+            "event": "rate_limited",
+            "path": "/some/endpoint",
+            "method": "POST",
+            "schema": "demo",
+            "user": 42,
+            "budget": "bulk",
+            "limit": 200,
+            "count": 201,
+        }
+    ]

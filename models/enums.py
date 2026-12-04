@@ -664,3 +664,18 @@ class AdmissionQueueReasonEnum(Enum):
     CULTURE_CACHE = "culture_cache"
     # the schema's review exceptions changed a drug the admission is running
     REVIEW_EXCEPTIONS = "review_exceptions"
+
+
+class RateLimitBudgetEnum(Enum):
+    """Enum: the request budget a route counts against (rate_limit_service).
+
+    Each budget has its own limit of requests per user per minute, and a route
+    counts against exactly one of them.
+    """
+
+    # every route that names no other budget
+    DEFAULT = "default"
+    # frontend actions that send one request per item of a list
+    BULK = "bulk"
+    # routes called by the integration of a hospital system, not by a person
+    INTEGRATION = "integration"

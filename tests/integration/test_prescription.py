@@ -7,10 +7,18 @@ PRESCRIPTIONDRUG = "20"
 
 
 def test_get_prescriptions_status_code(client, analyst_headers):
-    """Teste get /prescriptions - Valida status_code 200"""
-    response = client.get("/prescriptions", headers=analyst_headers)
+    """Teste post /prescriptions - Valida status_code 200"""
+    response = client.post("/prescriptions", json={}, headers=analyst_headers)
 
     assert response.status_code == 200
+
+
+def test_get_prescriptions_refuses_the_get_method(client, analyst_headers):
+    """Teste get /prescriptions - a lista só responde por POST [405]"""
+    response = client.get("/prescriptions", headers=analyst_headers)
+
+    assert response.status_code == 405
+    assert response.get_json()["code"] == "errors.methodNotAllowed"
 
 
 def test_get_prescriptions_by_idPrescription(client, analyst_headers):
