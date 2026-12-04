@@ -371,6 +371,7 @@ def test_save_writes_a_draft_row(client, draft_setup):
     assert response.status_code == 200
     data = response.get_json()["data"]
     assert data["saves"] == 1
+    assert datetime.fromisoformat(data["savedAt"]).tzinfo is not None
     [draft] = _drafts()
     assert data["id"] == draft["id"]
     assert draft["created_by"] == CREATED_BY
@@ -404,7 +405,8 @@ def test_get_starts_from_the_pending_draft(client, draft_setup):
 
     assert data["saves"] == 0
     assert data["draft"]["id"] == id_draft
-    assert data["draft"]["savedAt"]
+    # with its offset: a time the page can show in any timezone
+    assert datetime.fromisoformat(data["draft"]["savedAt"]).tzinfo is not None
     assert data["draft"]["segments"][1] == {
         "key": "n1",
         "id": None,
@@ -445,17 +447,28 @@ def test_applied_or_discarded_draft_is_no_longer_pending(client, draft_setup, ac
     assert later["draft"]["id"] == fresh.get_json()["data"]["id"]
 
 
-def test_draft_of_an_unknown_version_is_no_draft_to_start_from(client, draft_setup):
-    """A row the page did not write in this format is ignored, but it is still
-    the pending draft a save has to start from"""
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"action": "segment_draft", "link_id": 0, "version": 99, "anything": []},
+        {"action": "segment_draft", "link_id": 0, "segments": []},
+    ],
+)
+def test_draft_of_an_unknown_format_is_no_draft_to_start_from(
+    client, draft_setup, extra
+):
+    """A row the page did not write in this format is no draft to start from,
+    nor a base to save on: the page, which started from no draft, saves over
+    it (otherwise nothing would ever save again)"""
     token = _create_link()
-    id_draft = _insert(
-        {"action": "segment_draft", "link_id": 0, "version": 99, "anything": []}
-    )
+    id_draft = _insert(extra)
 
     assert _get(client, token).get_json()["data"]["draft"] is None
-    assert _save(client, token, _payload(base=None)).status_code == 409
-    assert _save(client, token, _payload(base=id_draft)).status_code == 200
+    assert _save(client, token, _payload(base=id_draft)).status_code == 409
+    assert _drafts()[-1]["id"] == id_draft
+    response = _save(client, token, _payload(base=None))
+    assert response.status_code == 200
+    assert _drafts()[-1]["id"] == response.get_json()["data"]["id"]
 
 
 def test_get_offers_the_segment_catalog(client, draft_setup):
@@ -555,6 +568,217 @@ def test_inactive_segment_is_out_of_the_page(client, draft_setup, inactive_segme
     assert _assignment(2, None) in draft["assignments"]
 
 
+# active segments of the test named like a catalog segment, with the case and
+# spaces a name typed in admin may have; admin does not keep names unique, so
+# the second one has the same name
+CATALOG_NAMED_SEGMENT = 9102
+SAME_NAMED_SEGMENT = 9103
+
+
+@pytest.fixture
+def catalog_named_segment():
+    """Two active segments (status NULL) named " adulto " and "ADULTO",
+    removed afterwards"""
+    for id_segment, name in (
+        (CATALOG_NAMED_SEGMENT, " adulto "),
+        (SAME_NAMED_SEGMENT, "ADULTO"),
+    ):
+        session.execute(
+            text(
+                "INSERT INTO demo.segmento (idsegmento, nome, status, tp_segmento, cpoe) "
+                "VALUES (:id, :name, NULL, 1, false)"
+            ),
+            {"id": id_segment, "name": name},
+        )
+    session_commit()
+    yield
+    session.execute(
+        text("DELETE FROM demo.segmento WHERE idsegmento IN (:a, :b)"),
+        {"a": CATALOG_NAMED_SEGMENT, "b": SAME_NAMED_SEGMENT},
+    )
+    session_commit()
+
+
+def _all_to(key: str) -> list[dict]:
+    """Every department of the demo hospital in one segment"""
+    return [_assignment(id_department, key) for _, id_department in DEPARTMENTS]
+
+
+def test_a_new_segment_cannot_take_the_name_of_one_left_out(
+    client, draft_setup, catalog_named_segment
+):
+    """A removed segment is never deleted on apply: a new segment with its
+    name (ignoring case and spaces) would leave the schema with two"""
+    token = _create_link()
+
+    left_out = _save(
+        client,
+        token,
+        _payload(
+            segments=[{"key": "n1", "id": None, "name": "Adulto"}],
+            assignments=_all_to("n1"),
+        ),
+    )
+    assert left_out.status_code == 400
+    assert "já existe" in left_out.get_json()["message"]
+    assert _drafts() == []
+
+    kept = _save(
+        client,
+        token,
+        _payload(
+            segments=[
+                {"key": "s9102", "id": CATALOG_NAMED_SEGMENT, "name": "adulto"},
+                {"key": "n1", "id": None, "name": "Pediátrico"},
+            ],
+            assignments=_all_to("s9102"),
+        ),
+    )
+    assert kept.status_code == 200
+    # kept with its own name: stored as it is, so applying renames nothing
+    assert _drafts()[0]["extra"]["segments"][0]["name"] == " adulto "
+
+
+def test_a_renamed_segment_cannot_take_the_name_of_one_left_out(
+    client, draft_setup, catalog_named_segment
+):
+    """The same holds for an existing segment renamed; one that keeps its own
+    name never clashes, though a segment of that name is left out (admin
+    does not keep names unique)"""
+    token = _create_link(secret="ab" * 24)
+
+    renamed = _save(
+        client,
+        token,
+        _payload(
+            segments=[{"key": "s1", "id": 1, "name": "Adulto"}],
+            assignments=_all_to("s1"),
+        ),
+    )
+    assert renamed.status_code == 400
+    assert _drafts() == []
+
+    own_name = _save(
+        client,
+        token,
+        _payload(
+            segments=[{"key": "s9103", "id": SAME_NAMED_SEGMENT, "name": "ADULTO"}],
+            assignments=_all_to("s9103"),
+        ),
+    )
+    assert own_name.status_code == 200
+
+
+def test_a_served_draft_never_names_two_segments_alike(
+    client, draft_setup, catalog_named_segment
+):
+    """A name taken since the draft was saved (a segment renamed in admin) is
+    not served twice: an existing segment falls back to its current name, or
+    is left out when that is taken too, and a new segment named like a kept
+    one or like a segment the draft leaves out is left out; the page can save
+    what it gets"""
+    token = _create_link()
+    id_draft = _insert(
+        {
+            "action": "segment_draft",
+            "link_id": 0,
+            "version": 1,
+            "segments": [
+                {"key": "s9102", "id": CATALOG_NAMED_SEGMENT, "name": "Adulto"},
+                # "Adulto" is taken: back to its current name
+                {"key": "s1", "id": 1, "name": "Adulto"},
+                # its current name ("ADULTO") is taken too: left out
+                {"key": "s9103", "id": SAME_NAMED_SEGMENT, "name": "Adulto"},
+                {"key": "n1", "id": None, "name": "adulto"},
+                {"key": "n2", "id": None, "name": "Adulto"},
+                {"key": "n3", "id": None, "name": "Neonatologia"},
+            ],
+            "assignments": [
+                _assignment(1, "s9102"),
+                _assignment(2, "s1"),
+                _assignment(3, "s9103"),
+                _assignment(4, "n2"),
+                _assignment(5, "n3"),
+            ],
+            "note": None,
+        }
+    )
+
+    draft = _get(client, token).get_json()["data"]["draft"]
+
+    assert draft["segments"] == [
+        {"key": "s9102", "id": CATALOG_NAMED_SEGMENT, "name": "Adulto"},
+        {"key": "s1", "id": 1, "name": "Segmento Adulto"},
+        {"key": "n3", "id": None, "name": "Neonatologia"},
+    ]
+    assert draft["assignments"] == [
+        _assignment(1, "s9102"),
+        _assignment(2, "s1"),
+        _assignment(3, None),
+        _assignment(4, None),
+        _assignment(5, "n3"),
+    ]
+    response = _save(
+        client,
+        token,
+        {
+            "baseDraftId": id_draft,
+            "segments": draft["segments"],
+            "assignments": draft["assignments"],
+        },
+    )
+    assert response.status_code == 200
+
+
+def test_a_served_draft_takes_no_name_of_a_segment_left_out(
+    client, draft_setup, catalog_named_segment
+):
+    """A segment the draft leaves out was renamed by the staff after the send:
+    a new segment of that name is served without it, an existing one renamed
+    to it goes back to its current name, and one keeping its own name stays"""
+    token = _create_link()
+    id_draft = _insert(
+        {
+            "action": "segment_draft",
+            "link_id": 0,
+            "version": 1,
+            "segments": [
+                {"key": "s1", "id": 1, "name": "Adulto"},
+                {"key": "s9103", "id": SAME_NAMED_SEGMENT, "name": "ADULTO"},
+                {"key": "n1", "id": None, "name": "Adulto"},
+            ],
+            "assignments": [
+                _assignment(1, "s1"),
+                _assignment(2, "s9103"),
+                _assignment(3, "n1"),
+            ],
+            "note": None,
+        }
+    )
+
+    draft = _get(client, token).get_json()["data"]["draft"]
+
+    assert draft["segments"] == [
+        {"key": "s1", "id": 1, "name": "Segmento Adulto"},
+        {"key": "s9103", "id": SAME_NAMED_SEGMENT, "name": "ADULTO"},
+    ]
+    assert draft["assignments"] == [
+        _assignment(1, "s1"),
+        _assignment(2, "s9103"),
+        _assignment(3, None),
+    ]
+    response = _save(
+        client,
+        token,
+        {
+            "baseDraftId": id_draft,
+            "segments": draft["segments"],
+            "assignments": draft["assignments"],
+        },
+    )
+    assert response.status_code == 200
+
+
 def _assignment(id_department: int, segment: str | None):
     """One assignment of the demo hospital"""
     return {"idHospital": 1, "idDepartment": id_department, "segment": segment}
@@ -563,21 +787,29 @@ def _assignment(id_department: int, segment: str | None):
 @pytest.mark.parametrize(
     "changes",
     [
+        # catalog names and departments in a segment of the draft below: each
+        # case is refused by the check it names, not by the catalog nor by an
+        # assignment to a key the draft does not have
         # a segment id that is not one of the schema's
-        {"segments": [{"key": "s1", "id": 9999, "name": "Fantasma"}]},
+        {
+            "segments": [{"key": "s1", "id": 9999, "name": "Adulto"}],
+            "assignments": _all_to("s1"),
+        },
         # the same existing segment twice
         {
             "segments": [
-                {"key": "s1", "id": 1, "name": "A"},
-                {"key": "s2", "id": 1, "name": "B"},
-            ]
+                {"key": "s1", "id": 1, "name": "Adulto"},
+                {"key": "s2", "id": 1, "name": "Pediátrico"},
+            ],
+            "assignments": _all_to("s2"),
         },
         # the same key twice
         {
             "segments": [
-                {"key": "s1", "id": 1, "name": "A"},
-                {"key": "s1", "id": None, "name": "B"},
-            ]
+                {"key": "s1", "id": 1, "name": "Adulto"},
+                {"key": "s1", "id": None, "name": "Pediátrico"},
+            ],
+            "assignments": _all_to("s1"),
         },
         # the same name twice
         {

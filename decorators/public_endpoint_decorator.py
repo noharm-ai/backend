@@ -27,8 +27,9 @@ def link_request() -> tuple[str, dict]:
 
 
 def public_endpoint(f):
-    """PUBLIC - no authentication: what the route receives (a token in the
-    path, a printed code) is its only credential.
+    """PUBLIC - no authentication: what the route receives (a link token
+    posted in the JSON body, read by ``link_request``; a printed code) is its
+    only credential. Never a token in the path: see ``link_request``.
 
     @api_endpoint has no public mode: it always verifies a JWT, sets the
     schema of the logged user and demands that a permission check ran. A route

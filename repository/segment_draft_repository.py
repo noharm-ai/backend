@@ -1,14 +1,13 @@
 """Repository: segment draft links and drafts (public.schema_config_audit), and
 the segments and departments of a schema, for the public segment draft page"""
 
-from datetime import datetime
-
 from sqlalchemy import func, text
 
 from models.appendix import Department, SchemaConfigAudit, SegmentDepartment
 from models.enums import SchemaConfigAuditTypeEnum
 from models.main import db
 from models.segment import Hospital, Segment
+from utils import dateutils
 
 ACTION_LINK = "create_segment_draft_link"
 ACTION_DRAFT = "segment_draft"
@@ -129,7 +128,8 @@ def add_draft(link: SchemaConfigAudit, extra: dict) -> SchemaConfigAudit:
     draft.schemaName = link.schemaName
     draft.auditType = _TYPE
     draft.extra = dict(extra, action=ACTION_DRAFT, link_id=link.id)
-    draft.createdAt = datetime.today()
+    # the column has no time zone: local wall time, as the rest of the table
+    draft.createdAt = dateutils.now_local().replace(tzinfo=None)
     draft.createdBy = link.createdBy
 
     db.session.add(draft)
