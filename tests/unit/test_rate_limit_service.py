@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redis.connection import SSLConnection
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisClusterException
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from exception.rate_limit_error import RateLimitError
@@ -203,13 +204,32 @@ def test_a_request_costs_one_round_trip(fake_redis, clock):
 
 
 @pytest.mark.parametrize(
-    "error", [RedisConnectionError("unreachable"), RedisTimeoutError("too slow")]
+    "error",
+    [
+        RedisConnectionError("unreachable"),
+        RedisTimeoutError("too slow"),
+        # the cluster client's own errors are not RedisError
+        RedisClusterException("no reachable node"),
+        RuntimeError("anything else"),
+    ],
 )
 def test_a_redis_failure_lets_the_request_through(fake_redis, clock, error):
     """The limiter fails open: redis down must not stop the pharmacist"""
     fake_redis.error = error
 
     _check()
+
+
+def test_a_client_that_cannot_be_created_lets_the_request_through(fake_redis, clock):
+    """The cluster client connects when created: failing there is a redis failure"""
+    with patch.object(
+        rate_limit_service,
+        "_get_client",
+        side_effect=RedisClusterException("no reachable node"),
+    ) as get_client:
+        _check(times=3)
+
+    assert get_client.call_count == 1
 
 
 def test_a_redis_failure_pauses_the_limiter(fake_redis, clock):
@@ -276,6 +296,13 @@ def test_every_budget_has_a_limit():
 # --------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def standalone_redis():
+    """The plain client, unless a test asks for the cluster one"""
+    with patch.object(rate_limit_service.Config, "RATE_LIMIT_REDIS_CLUSTER", False):
+        yield
+
+
 def test_the_client_gives_up_fast_and_does_not_retry():
     """redis-py retries with backoff by default: too slow for a per-request check"""
     with patch.object(rate_limit_service, "_client", None), patch.object(
@@ -318,3 +345,47 @@ def test_the_client_follows_the_ssl_switch(ssl):
     is_ssl = issubclass(client.connection_pool.connection_class, SSLConnection)
 
     assert is_ssl is ssl
+
+
+def test_a_serverless_redis_gets_the_cluster_client():
+    """ElastiCache Serverless only supports clients of the cluster protocol"""
+    config = rate_limit_service.Config
+
+    with patch.object(rate_limit_service, "_client", None), patch.object(
+        config, "RATE_LIMIT_REDIS_CLUSTER", True
+    ), patch.object(
+        config, "RATE_LIMIT_REDIS_HOST", "limiter.example.com"
+    ), patch.object(
+        config, "RATE_LIMIT_REDIS_PORT", "6379"
+    ), patch.object(
+        config, "RATE_LIMIT_REDIS_TIMEOUT", 0.25
+    ), patch.object(
+        rate_limit_service, "RedisCluster"
+    ) as cluster:
+        client = rate_limit_service._get_client()
+
+    kwargs = cluster.call_args.kwargs
+
+    assert client is cluster.return_value
+    assert kwargs["host"] == "limiter.example.com"
+    assert kwargs["port"] == "6379"
+    assert kwargs["ssl"] is True
+    assert kwargs["socket_timeout"] == 0.25
+    assert kwargs["socket_connect_timeout"] == 0.25
+    assert kwargs["retry"].get_retries() == 0
+    # the endpoint is the cluster: the slots are always asked from it
+    assert kwargs["dynamic_startup_nodes"] is False
+    # the cluster client refuses a database number
+    assert "db" not in kwargs
+
+
+def test_the_client_is_created_once():
+    """One client per container, reused by every request"""
+    with patch.object(rate_limit_service, "_client", None), patch.object(
+        rate_limit_service, "_create_client"
+    ) as create:
+        first = rate_limit_service._get_client()
+        second = rate_limit_service._get_client()
+
+    assert first is second
+    assert create.call_count == 1

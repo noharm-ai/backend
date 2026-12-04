@@ -11,7 +11,7 @@ import time
 
 import redis
 from redis.backoff import NoBackoff
-from redis.exceptions import RedisError
+from redis.cluster import RedisCluster
 from redis.retry import Retry
 
 from config import Config
@@ -35,7 +35,8 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
     """Count one request of the user against the budget.
 
     Raises RateLimitError when the user is over the budget's limit in the
-    current minute. A redis failure never blocks: the request goes through.
+    current minute. A failure of the limiter never blocks: whatever goes
+    wrong while counting, the request goes through.
     """
     global _paused_until  # pylint: disable=global-statement
 
@@ -55,12 +56,16 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
         pipeline.incr(key)
         pipeline.expire(key, KEY_TTL_SECONDS)
         count = pipeline.execute()[0]
-    except RedisError as error:
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        # every failure, not only RedisError: the cluster client raises errors
+        # outside that hierarchy (RedisClusterException when no node answers),
+        # and the limiter must never be the reason a request fails
         _paused_until = time.monotonic() + FAILURE_PAUSE_SECONDS
         logger.backend_logger.warning(
             json.dumps(
                 {
                     "event": "rate_limit_unavailable",
+                    "error": type(error).__name__,
                     "message": str(error),
                     "pause_seconds": FAILURE_PAUSE_SECONDS,
                 }
@@ -99,26 +104,44 @@ def _seconds_to_next_window(now: float) -> int:
 
 
 def _get_client():
-    """Return the limiter's own redis client, on the limiter's own redis.
+    """Return the limiter's redis client, created on the first request.
 
-    The counters live apart from the cache (RATE_LIMIT_REDIS_HOST), so neither
-    load nor a failure of one reaches the other. The cache client also waits
-    2s and retries: fine for a cache read, too much for a check that runs on
-    every request. This one gives up fast and only once.
+    The cluster client talks to the server when it is created (it asks for the
+    slots), so this is only called from inside check's failure handling.
     """
     global _client  # pylint: disable=global-statement
 
     if _client is None:
-        _client = redis.StrictRedis(
-            host=Config.RATE_LIMIT_REDIS_HOST,
-            port=Config.RATE_LIMIT_REDIS_PORT,
-            db=0,
-            decode_responses=True,
-            ssl=Config.RATE_LIMIT_REDIS_SSL,
-            ssl_cert_reqs=redis_cert_reqs(Config.ENV),
-            socket_timeout=Config.RATE_LIMIT_REDIS_TIMEOUT,
-            socket_connect_timeout=Config.RATE_LIMIT_REDIS_TIMEOUT,
-            retry=Retry(NoBackoff(), 0),
-        )
+        _client = _create_client()
 
     return _client
+
+
+def _create_client():
+    """Create the client of the limiter's own redis.
+
+    The counters live apart from the cache (RATE_LIMIT_REDIS_HOST), so neither
+    load nor a failure of one reaches the other. The cache client also waits
+    2s and retries: fine for a cache read, too much for a check that runs on
+    every request. This one gives up fast and does not retry.
+    """
+    options = {
+        "host": Config.RATE_LIMIT_REDIS_HOST,
+        "port": Config.RATE_LIMIT_REDIS_PORT,
+        "decode_responses": True,
+        "ssl": Config.RATE_LIMIT_REDIS_SSL,
+        "ssl_cert_reqs": redis_cert_reqs(Config.ENV),
+        "socket_timeout": Config.RATE_LIMIT_REDIS_TIMEOUT,
+        "socket_connect_timeout": Config.RATE_LIMIT_REDIS_TIMEOUT,
+        "retry": Retry(NoBackoff(), 0),
+        # the limiter only reads integers: RESP2 needs no HELLO on connect
+        "protocol": 2,
+    }
+
+    if Config.RATE_LIMIT_REDIS_CLUSTER:
+        # ElastiCache Serverless only supports clients of the cluster protocol.
+        # Its endpoint is the whole cluster: the client keeps asking it for the
+        # slots instead of the nodes it learns (dynamic_startup_nodes)
+        return RedisCluster(dynamic_startup_nodes=False, **options)
+
+    return redis.StrictRedis(db=0, **options)

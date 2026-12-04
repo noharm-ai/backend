@@ -85,6 +85,11 @@ class Config:
     RATE_LIMIT_REDIS_HOST = getenv("RATE_LIMIT_REDIS_HOST") or REDIS_HOST
     RATE_LIMIT_REDIS_PORT = getenv("RATE_LIMIT_REDIS_PORT") or REDIS_PORT
     RATE_LIMIT_REDIS_SSL = getenv("RATE_LIMIT_REDIS_SSL", "true").lower() == "true"
+    # true when the limiter's redis speaks the cluster protocol: ElastiCache
+    # Serverless (production) supports no other client
+    RATE_LIMIT_REDIS_CLUSTER = (
+        getenv("RATE_LIMIT_REDIS_CLUSTER", "false").lower() == "true"
+    )
     # seconds the limiter waits for redis before letting the request through
     RATE_LIMIT_REDIS_TIMEOUT = float(getenv("RATE_LIMIT_REDIS_TIMEOUT", "0.25"))
 
