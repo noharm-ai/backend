@@ -177,6 +177,11 @@ class RuleEffect:
     pointer_moved: bool = False
     # what the worklist filters by (indicadores) changed
     features_changed: bool = False
+    # when the rule was due before this run and when it is due next
+    # (dt_proximo_recalculo), and how late this run came after it was due
+    due_before: datetime | None = None
+    due_after: datetime | None = None
+    due_lateness_seconds: int | None = None
 
     @property
     def rule_changed(self) -> bool:
@@ -214,6 +219,9 @@ class RuleEffect:
             "coveredUntilMoved": self.covered_until_moved,
             "pointerMoved": self.pointer_moved,
             "featuresChanged": self.features_changed,
+            "dueBefore": dateutils.to_iso(self.due_before),
+            "dueAfter": dateutils.to_iso(self.due_after),
+            "dueLatenessSeconds": self.due_lateness_seconds,
         }
 
 
@@ -666,6 +674,59 @@ def course_reasons(
     return reasons
 
 
+def course_stops_at(course: Course) -> datetime | None:
+    """When a running course stops running with no new prescription (see
+    is_ongoing): its end, plus the gap tolerance unless suspended. None for a
+    course with an open-ended order, which runs until someone suspends it"""
+    if course.last_item.suspended:
+        return course.end
+
+    if any(i.planned_end is None and not i.suspended for i in course.items):
+        return None
+
+    return course.end + GAP_TOLERANCE
+
+
+def next_due_at(
+    ongoing: list[Course],
+    evaluations: list[AntimicrobialEvaluation],
+    next_review_date: datetime | None,
+    now: datetime,
+    discharge_date: datetime | None = None,
+    exceptions: ReviewExceptions = NO_EXCEPTIONS,
+    review: bool = True,
+) -> datetime | None:
+    """The earliest moment after `now` when the rule would change the record
+    with no new data (dt_proximo_recalculo), None when nothing is due: a
+    running course stopping, an evaluation in force expiring (EXPIRED
+    trigger) or the scheduled review date, on a course that needs review,
+    and a discharge dated ahead. Without `review` (the lite mode) None: its
+    nightly run is enough. What new data changes (prescriptions, exams,
+    cultures, a discharge recorded late) is queued or swept, not due"""
+    if not review:
+        return None
+
+    reviewable = [c for c in ongoing if review_required(c, exceptions)]
+    moments = [course_stops_at(c) for c in ongoing]
+
+    for evaluation in evaluations:
+        if (
+            InfectionControlPendingTypeEnum.EXPIRED.value
+            in pending_triggers(evaluation)
+            and evaluation.valid_until is not None
+            and any(evaluation_matches_course(evaluation, c) for c in reviewable)
+        ):
+            moments.append(evaluation.valid_until)
+
+    if reviewable:
+        moments.append(next_review_date)
+
+    moments.append(discharge_date)
+
+    future = [m for m in moments if m is not None and m > now]
+    return min(future) if future else None
+
+
 def plan_rule(
     ongoing: list[Course],
     discharged: bool,
@@ -783,6 +844,7 @@ def admission_features(
     posology_pending_drugs: set[int] | None = None,
     exceptions: ReviewExceptions = NO_EXCEPTIONS,
     courses: list[Course] | None = None,
+    expired_pending_drugs: set[int] | None = None,
 ) -> dict:
     """What the worklist filters by, kept on the admission record (indicadores)
     as prescalc keeps the drugs of a prescription: joining the prescriptions of
@@ -796,7 +858,10 @@ def admission_features(
     It also tells prescalc whether to queue the admission for the rule
     (prescalc_needs_rule): the running drugs, and the posology a course was
     evaluated with (evaluatedPosology) when its evaluation watches posology
-    changes and no posology reason of the drug is open (posology_pending_drugs).
+    changes and no posology reason of the drug is open (posology_pending_drugs),
+    and when its evaluation expires (validUntil) when the evaluation watches
+    its expiry and no expired reason of the drug is open
+    (expired_pending_drugs).
 
     Each course says whether it needs review (the schema's review exceptions),
     and the record whether any running course does (reviewRequired, the
@@ -805,6 +870,7 @@ def admission_features(
     so a closed record that only ran exempt courses stays hidden too.
     """
     posology_pending_drugs = posology_pending_drugs or set()
+    expired_pending_drugs = expired_pending_drugs or set()
 
     def course_features(course: Course) -> dict:
         required = review_required(course, exceptions)
@@ -831,6 +897,18 @@ def admission_features(
             features["evaluatedPosology"] = {
                 key: evaluation.posology.get(key) for key in COMPARED_POSOLOGY_FIELDS
             }
+        # a daily prescription can carry the course past an expiry the rule
+        # already judged (it was due then, with the course ending before it):
+        # prescalc queues it (prescalc_needs_rule)
+        if (
+            required
+            and evaluation is not None
+            and evaluation.valid_until is not None
+            and InfectionControlPendingTypeEnum.EXPIRED.value
+            in pending_triggers(evaluation)
+            and course_drug(course) not in expired_pending_drugs
+        ):
+            features["validUntil"] = dateutils.to_iso(evaluation.valid_until)
         return features
 
     judged = ongoing or courses or []
@@ -843,7 +921,9 @@ def admission_features(
 
 
 def prescalc_needs_rule(
-    features: dict | None, antimicrobials: list[PrescribedAntimicrobial]
+    features: dict | None,
+    antimicrobials: list[PrescribedAntimicrobial],
+    now: datetime | None = None,
 ) -> bool:
     """Whether the antimicrobials prescalc processed can open a reason on a
     followed record, judged by what the rule last kept on it
@@ -853,10 +933,13 @@ def prescalc_needs_rule(
     * a drug whose course watches its posology (evaluatedPosology) and none of
       whose items is prescribed as evaluated (same_posology). A course kept
       before the posology was stored has none: its change waits for the full
-      run until the rule runs on it again.
+      run until the rule runs on it again;
+    * a drug whose evaluation watches its expiry and expired (validUntil, at
+      `now`): the rule judged the expiry when it was due, maybe with the
+      course ending before it, and this prescription carries the course on.
 
-    Everything else (expiry, a course ending, discharge) only time changes,
-    and the full run sees it.
+    Everything else (a course ending, discharge) only time changes: the rule
+    keeps when it is due (next_due_at).
     """
     courses = {
         course.get("idDrug"): course for course in (features or {}).get("courses") or []
@@ -875,6 +958,15 @@ def prescalc_needs_rule(
         evaluated = course.get("evaluatedPosology")
         if evaluated and not any(
             same_posology(evaluated, posology) for posology in posologies
+        ):
+            return True
+
+        # its evaluation expired: the rule judged it when it was due, maybe
+        # with the course ending before it, and this prescription carries the
+        # course on
+        valid_until = course.get("validUntil")
+        if valid_until and datetime.fromisoformat(valid_until) <= (
+            now or datetime.now()
         ):
             return True
 
@@ -900,7 +992,13 @@ def apply_rule(
     now = admission_courses.now
     admission_number = admission.admission_number
     # as the record was, to tell what this run changed
-    effect = RuleEffect(status_before=admission.status)
+    effect = RuleEffect(
+        status_before=admission.status, due_before=admission.next_due_at
+    )
+    if admission.next_due_at is not None and admission.next_due_at <= now:
+        effect.due_lateness_seconds = round(
+            (now - admission.next_due_at).total_seconds()
+        )
     features_before = admission.features
     pointer_before = admission.id_last_prescription
     covered_before = latest_covered_day(admission.summary)
@@ -1033,6 +1131,18 @@ def apply_rule(
         },
         exceptions=exceptions,
         courses=admission_courses.courses,
+        # its reason is open: prescalc needn't queue it until it is reviewed
+        expired_pending_drugs={
+            p.id_drug
+            for p in open_pendings
+            if p.pending_type == InfectionControlPendingTypeEnum.EXPIRED.value
+            and p.id not in resolved
+        }
+        | {
+            p["id_drug"]
+            for p in plan.open_pendings
+            if p["pending_type"] == InfectionControlPendingTypeEnum.EXPIRED
+        },
     )
     # the reads below don't depend on the changes above: without autoflush
     # the record is written once, by the flush at the end
@@ -1046,6 +1156,22 @@ def apply_rule(
                 )
             )
         admission.recalculated_at = now
+        admission.next_due_at = next_due_at(
+            ongoing=admission_courses.ongoing,
+            evaluations=[
+                e for e in active_evaluations if e.id not in plan.close_evaluations
+            ],
+            next_review_date=admission.next_review_date,
+            now=now,
+            discharge_date=(
+                admission_courses.patient.dischargeDate
+                if admission_courses.patient is not None
+                else None
+            ),
+            exceptions=exceptions,
+            review=not lite,
+        )
+        effect.due_after = admission.next_due_at
         # what the infection control report reads of the admission
         effect.summary_written = infection_control_summary_service.update_summary(
             admission=admission,
@@ -1208,6 +1334,14 @@ def _follow_from_prescalc(
             features=features,
         )
     )
+
+    # a followed record shows this prescription-day's department and bed
+    # right away, without waiting for the rule (the lite mode keeps none)
+    if not created and not lite:
+        infection_control_repository.advance_last_prescription(
+            admission_number=admission_number,
+            id_prescription_day=id_prescription_day,
+        )
 
     # reopened after a review: the job opens the reasons of its drugs
     if not review_required:

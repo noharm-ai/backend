@@ -11,7 +11,10 @@ from sqlalchemy import (
     column,
     false,
     func,
+    literal,
     or_,
+    select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -163,6 +166,55 @@ def reopen_admission(
         .execution_options(synchronize_session=False)
     )
     return db.session.execute(stmt).first()
+
+
+def advance_last_prescription(admission_number: int, id_prescription_day: int) -> bool:
+    """Point a followed record at a prescription-day (fkprescricao_ultima) when
+    it is later than the one it points at, in the order
+    get_last_prescription_day_id takes the latest (date, then id). A record
+    held by the rule is skipped, not waited for: the rule sets it anyway.
+    Returns True when it moved"""
+    new_day = (
+        select(Prescription.date)
+        .where(Prescription.id == id_prescription_day)
+        .scalar_subquery()
+    )
+    current_day = (
+        select(Prescription.date)
+        .where(Prescription.id == InfectionControlAdmission.id_last_prescription)
+        .scalar_subquery()
+    )
+    locked = db.session.execute(
+        select(InfectionControlAdmission.admission_number)
+        .where(InfectionControlAdmission.admission_number == admission_number)
+        .where(
+            InfectionControlAdmission.status.in_(
+                [
+                    InfectionControlStatusEnum.PENDING.value,
+                    InfectionControlStatusEnum.REVISED.value,
+                ]
+            )
+        )
+        .where(
+            or_(
+                InfectionControlAdmission.id_last_prescription.is_(None),
+                current_day.is_(None),
+                tuple_(new_day, literal(id_prescription_day, BigInteger))
+                > tuple_(current_day, InfectionControlAdmission.id_last_prescription),
+            )
+        )
+        .with_for_update(skip_locked=True)
+    ).scalar()
+    if locked is None:
+        return False
+
+    db.session.execute(
+        update(InfectionControlAdmission)
+        .where(InfectionControlAdmission.admission_number == admission_number)
+        .values(id_last_prescription=id_prescription_day)
+        .execution_options(synchronize_session=False)
+    )
+    return True
 
 
 def get_last_prescription_day_id(admission_number: int) -> int | None:

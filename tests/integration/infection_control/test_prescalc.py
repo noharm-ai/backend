@@ -245,10 +245,12 @@ def test_prescalc_points_new_record_at_its_prescription_day(
     )
 
 
-def test_job_points_record_at_latest_prescription_day(infection_control, admission):
-    """A later prescription-day, with an antimicrobial or not, leaves the
-    record to the job, which points it at the latest one: the patient changes
-    department and bed during the admission"""
+def test_prescalc_points_record_at_latest_prescription_day(
+    infection_control, admission
+):
+    """A later prescription-day with an antimicrobial points a followed record
+    at it right away (the patient changes department and bed during the
+    admission), without waiting for the job, which keeps it on the latest"""
     _prescalc(_prescribe(admission, _day(-3), _day(1)))
     first_day = _record(admission)["fkprescricao_ultima"]
     assert first_day == _last_prescription_day(admission)
@@ -264,7 +266,7 @@ def test_job_points_record_at_latest_prescription_day(infection_control, admissi
     )
     latest_day = _last_prescription_day(admission)
     assert latest_day != first_day
-    assert _record(admission)["fkprescricao_ultima"] == first_day
+    assert _record(admission)["fkprescricao_ultima"] == latest_day
 
     _run_job(admission)
     assert _record(admission)["fkprescricao_ultima"] == latest_day
