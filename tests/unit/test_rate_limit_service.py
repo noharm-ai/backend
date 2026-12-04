@@ -85,6 +85,8 @@ def fake_redis():
 
     with patch.object(config, "ENV", NoHarmENV.PRODUCTION.value), patch.object(
         config, "RATE_LIMIT_ENABLED", True
+    ), patch.object(
+        config, "RATE_LIMIT_REDIS_HOST", "limiter.example.com"
     ), patch.object(config, "RATE_LIMIT_DEFAULT", 3), patch.object(
         config, "RATE_LIMIT_BULK", 5
     ), patch.object(
@@ -342,6 +344,30 @@ def test_nothing_is_counted_when_the_limiter_is_disabled(fake_redis, clock):
         _check(times=10)
 
     assert fake_redis.round_trips == 0
+
+
+def test_nothing_is_counted_without_a_redis_of_its_own(fake_redis, clock):
+    """No RATE_LIMIT_REDIS_HOST: the limiter is off, it never uses the cache redis"""
+    config = rate_limit_service.Config
+
+    with patch.object(config, "RATE_LIMIT_REDIS_HOST", ""), patch.object(
+        config, "REDIS_HOST", "cache.example.com"
+    ), patch.object(rate_limit_service, "_get_client") as get_client:
+        _check(times=10)
+
+        assert rate_limit_service.is_enabled() is False
+
+    get_client.assert_not_called()
+    assert fake_redis.round_trips == 0
+
+
+def test_development_needs_no_redis_host(development, clock):
+    """In memory there is nothing to connect to: the host is not asked for"""
+    with patch.object(rate_limit_service.Config, "RATE_LIMIT_REDIS_HOST", ""):
+        _check(times=3)
+
+        with pytest.raises(RateLimitError):
+            _check()
 
 
 def test_a_budget_with_limit_zero_is_not_counted(fake_redis, clock):

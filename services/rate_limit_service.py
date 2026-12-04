@@ -130,8 +130,15 @@ def counts_in_memory() -> bool:
 
 
 def is_enabled() -> bool:
-    """Tell whether requests are being counted in this environment"""
-    return Config.RATE_LIMIT_ENABLED and Config.ENV != NoHarmENV.TEST.value
+    """Tell whether requests are being counted in this environment.
+
+    Outside development the limiter needs a redis of its own: without
+    RATE_LIMIT_REDIS_HOST it is off, and it never counts in the cache redis.
+    """
+    if not Config.RATE_LIMIT_ENABLED or Config.ENV == NoHarmENV.TEST.value:
+        return False
+
+    return counts_in_memory() or bool(Config.RATE_LIMIT_REDIS_HOST)
 
 
 def get_limit(budget: RateLimitBudgetEnum) -> int:

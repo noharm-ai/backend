@@ -79,11 +79,11 @@ class Config:
     RATE_LIMIT_DEFAULT = int(getenv("RATE_LIMIT_DEFAULT", "200"))
     RATE_LIMIT_BULK = int(getenv("RATE_LIMIT_BULK", "600"))
     RATE_LIMIT_INTEGRATION = int(getenv("RATE_LIMIT_INTEGRATION", "300"))
-    # the limiter counts in a redis of its own, apart from the cache one;
-    # without a host of its own it uses REDIS_HOST / REDIS_PORT. Development
-    # reads none of these: it cannot reach that redis and counts in memory
-    RATE_LIMIT_REDIS_HOST = getenv("RATE_LIMIT_REDIS_HOST") or REDIS_HOST
-    RATE_LIMIT_REDIS_PORT = getenv("RATE_LIMIT_REDIS_PORT") or REDIS_PORT
+    # the limiter counts in a redis of its own, never in the cache one:
+    # without a host the limiter is off. Development reads none of these: it
+    # cannot reach that redis and counts in memory
+    RATE_LIMIT_REDIS_HOST = getenv("RATE_LIMIT_REDIS_HOST") or ""
+    RATE_LIMIT_REDIS_PORT = getenv("RATE_LIMIT_REDIS_PORT") or "6379"
     RATE_LIMIT_REDIS_SSL = getenv("RATE_LIMIT_REDIS_SSL", "true").lower() == "true"
     # true when the limiter's redis speaks the cluster protocol: ElastiCache
     # Serverless (production) supports no other client
