@@ -18,7 +18,7 @@ def getSegments():
                 "id": i.id,
                 "description": i.description,
                 "status": i.status,
-                "type": i.type,
+                "type": i.segment_type,
                 "cpoe": i.cpoe,
             }
         )

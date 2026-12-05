@@ -262,7 +262,7 @@ def _auth_user(
                 "id": s.id,
                 "description": s.description,
                 "status": s.status,
-                "type": s.type,
+                "type": s.segment_type,
                 "cpoe": s.cpoe,
             }
         )

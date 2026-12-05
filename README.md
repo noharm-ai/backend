@@ -67,13 +67,13 @@ PostgreSQL schema.
 |---|---|---|
 | Language | Python | 3.12+ |
 | Web framework | Flask | 3.1.3 |
-| ORM | SQLAlchemy / Flask-SQLAlchemy | 2.1.8 / 3.1.1 |
+| ORM | SQLAlchemy / Flask-SQLAlchemy | 2.1.9 / 3.1.1 |
 | Database | PostgreSQL | 16 (11.6 supported) |
 | Database driver | psycopg2-binary | 2.9.13 |
 | Cache | Redis | 8.1.0 (client) |
 | Authentication | Flask-JWT-Extended | 4.7.4 |
 | Request validation | Pydantic | 2.14.3 |
-| AI agents | Strands Agents | 1.64.0 |
+| AI agents | Strands Agents | 1.68.0 |
 | LLM providers | Azure OpenAI / OpenAI, Maritaca | — |
 | Cloud SDK | boto3 | 1.43.126 |
 | Serverless packaging | Zappa | 0.63.0 |
