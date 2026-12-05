@@ -388,6 +388,10 @@ class SchemaConfigAuditTypeEnum(Enum):
     # of the public validation page (written here: getname_validation_service);
     # see docs/agents/getname-validation.md
     GETNAME_VALIDATION = 12
+    # the segment draft link (the admin writes the link row and applies or
+    # discards a draft) and the drafts the public page saves (written here:
+    # segment_draft_service); see docs/agents/segment-draft.md
+    SEGMENT_DRAFT = 13
 
 
 class InterventionAuditEnum(Enum):
