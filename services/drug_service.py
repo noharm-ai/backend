@@ -596,7 +596,7 @@ def _fill_drug_attributes_from_ref(
     drug_attributes.dialyzable = has_tag(SubstanceTagEnum.DIALYZABLE.value)
     drug_attributes.fasting = has_tag(SubstanceTagEnum.FASTING.value)
 
-    if segment.type == SegmentTypeEnum.PEDIATRIC.value:
+    if segment.segment_type == SegmentTypeEnum.PEDIATRIC.value:
         drug_attributes.kidney = reference.kidney_pediatric
         drug_attributes.liver = reference.liver_pediatric
     else:

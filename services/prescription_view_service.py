@@ -978,7 +978,7 @@ def _get_alerts(
     protocol_extra_info = ProtocolExtraInfo()
     protocol_extra_info.is_cpoe = config_data["is_cpoe"]
     if segment:
-        protocol_extra_info.segment_type = segment.type
+        protocol_extra_info.segment_type = segment.segment_type
 
     protocols = alert_protocol_service.find_protocols(
         drug_list=drug_list,
@@ -1064,7 +1064,7 @@ def get_protocol_evaluation_context(id_prescription: int, user_context: User) ->
     protocol_extra_info = ProtocolExtraInfo()
     protocol_extra_info.is_cpoe = config_data["is_cpoe"]
     if segment:
-        protocol_extra_info.segment_type = segment.type
+        protocol_extra_info.segment_type = segment.segment_type
 
     return {
         "prescription": prescription,
