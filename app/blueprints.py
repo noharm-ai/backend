@@ -23,8 +23,6 @@ from routes.knowledge_base import app_knowledge_base
 from routes.news import app_news
 from routes.lists import app_lists
 from routes.memory import app_mem
-from routes.getname_validation import app_getname_validation
-from routes.segment_draft import app_segment_draft
 from routes.names import app_names
 from routes.navigation import app_navigation
 from routes.notes import app_note
@@ -36,6 +34,9 @@ from routes.prescription_clinical_note import app_pres_clinical_note
 from routes.prescription_crud import app_pres_crud
 from routes.prescription_test_case import app_pres_test_case
 from routes.protocol import app_protocol
+from routes.public.certificate import app_certificate
+from routes.public.getname_validation import app_getname_validation
+from routes.public.segment_draft import app_segment_draft
 from routes.queue import app_queue
 from routes.schema_params import app_schema_params
 
@@ -86,14 +87,17 @@ def register_blueprints(app):
     app.register_blueprint(app_note)
     app.register_blueprint(app_drugs)
     app.register_blueprint(app_names)
-    app.register_blueprint(app_getname_validation)
-    app.register_blueprint(app_segment_draft)
     app.register_blueprint(app_summary)
     app.register_blueprint(app_support)
     app.register_blueprint(app_conciliation)
     app.register_blueprint(app_tag)
     app.register_blueprint(app_protocol)
     app.register_blueprint(app_training)
+
+    # Public blueprints: no login (routes/public/, @public_endpoint, /public/)
+    app.register_blueprint(app_certificate)
+    app.register_blueprint(app_getname_validation)
+    app.register_blueprint(app_segment_draft)
     app.register_blueprint(app_knowledge_base)
     app.register_blueprint(app_news)
     app.register_blueprint(app_exams)

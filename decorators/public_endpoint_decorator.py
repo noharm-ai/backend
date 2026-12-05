@@ -33,8 +33,9 @@ def public_endpoint(f):
 
     @api_endpoint has no public mode: it always verifies a JWT, sets the
     schema of the logged user and demands that a permission check ran. A route
-    for someone who has no login uses this instead, under the /public/ prefix,
-    which keeps "what is reachable anonymously" a one-line grep. The services
+    for someone who has no login uses this instead, in routes/public/ and
+    under the /public/ prefix, so "what is reachable anonymously" is one folder
+    (tests/unit/test_public_routes.py holds the three together). The services
     it calls carry no @has_permission (there is no user to check): they answer
     for what the credential opens, and for nothing else.
     """
@@ -63,6 +64,10 @@ def public_endpoint(f):
 
         # commits and, on an endpoint anyone can hit, closes and removes the session
         return sessionutils.tryCommit(db, result)
+
+    # read by tests/unit/test_public_routes.py: public routes live in
+    # routes/public/, and only there
+    decorated.is_public_endpoint = True
 
     return decorated
 

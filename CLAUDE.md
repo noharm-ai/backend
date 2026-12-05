@@ -35,7 +35,7 @@ Most queries need this context; be explicit about schema names when joining acro
 def some_service_function(user_permissions: list[Permission]):
     # user_permissions is injected only when the function declares it
 ```
-The `Permission` enum is in `security/permission.py`, the permissions of each role in `security/role.py`. Every service function a route calls needs `@has_permission`: `@api_endpoint` answers 401 when no permission check ran. The one exception is a route for someone who has no login (prefix `/public/`): it uses `@public_endpoint` (`decorators/public_endpoint_decorator.py`) instead of `@api_endpoint`, and the service functions it calls carry no `@has_permission` — what the route receives (a token, a printed code) is its only credential, and the service answers for what that opens and nothing else.
+The `Permission` enum is in `security/permission.py`, the permissions of each role in `security/role.py`. Every service function a route calls needs `@has_permission`: `@api_endpoint` answers 401 when no permission check ran. The one exception is a route for someone who has no login: it lives in `routes/public/` (and only there), under the prefix `/public/`, and uses `@public_endpoint` (`decorators/public_endpoint_decorator.py`) instead of `@api_endpoint` — `tests/unit/test_public_routes.py` holds the three together. The service functions it calls carry no `@has_permission`: what the route receives (a token, a printed code) is its only credential, and the service answers for what that opens and nothing else. Login, token refresh and password reset are not public routes in this sense: they stay in their own blueprints.
 
 ### Feature Flags
 
