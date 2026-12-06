@@ -15,7 +15,7 @@ class Segment(db.Model):
     id = db.Column("idsegmento", db.BigInteger, primary_key=True)
     description = db.Column("nome", db.String, nullable=False)
     status = db.Column("status", db.SmallInteger, nullable=True)
-    type = db.Column("tp_segmento", db.Integer, nullable=True)
+    segment_type = db.Column("tp_segmento", db.Integer, nullable=True)
     cpoe = db.Column("cpoe", db.Boolean, nullable=False)
     cpoe_outpatient_clinic = db.Column("cpoe_ambulatorio", db.Boolean, nullable=False)
 
