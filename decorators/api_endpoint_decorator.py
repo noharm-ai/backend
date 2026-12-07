@@ -11,6 +11,7 @@ from jwt.exceptions import PyJWTError
 from pydantic import ValidationError as PydanticValidationError
 
 from config import Config
+from decorators.rate_limit_decorator import too_many_requests
 from exception.authorization_error import AuthorizationError
 from exception.rate_limit_error import RateLimitError
 from exception.validation_error import ValidationError
@@ -147,32 +148,7 @@ def api_endpoint(
                 db.session.close()
                 db.session.remove()
 
-                logger.backend_logger.warning(
-                    json.dumps(
-                        {
-                            "event": "rate_limited",
-                            "path": request.path,
-                            "method": request.method,
-                            "schema": user_context.schema,
-                            "user": user_context.id,
-                            "budget": e.budget,
-                            "limit": e.limit,
-                            "count": e.count,
-                        }
-                    )
-                )
-
-                return (
-                    {
-                        "status": "error",
-                        "message": "Muitas requisições em pouco tempo. "
-                        "Aguarde alguns segundos e tente novamente.",
-                        "code": "errors.tooManyRequests",
-                        "retryAfter": e.retry_after,
-                    },
-                    status.HTTP_429_TOO_MANY_REQUESTS,
-                    {"Retry-After": str(e.retry_after)},
-                )
+                return too_many_requests(error=e, user=user_context)
 
             except ValidationError as e:
                 db.session.rollback()
