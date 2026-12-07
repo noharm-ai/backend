@@ -534,6 +534,7 @@ class TestAdmissionFeatures:
                     "idSubstance": 500,
                     "awareLevel": 2,
                     "start": (NOW - timedelta(days=3)).isoformat(),
+                    "end": (NOW + timedelta(hours=18)).isoformat(),
                     "reviewRequired": True,
                 },
                 {
@@ -541,6 +542,7 @@ class TestAdmissionFeatures:
                     "idSubstance": None,
                     "awareLevel": None,
                     "start": (NOW - timedelta(hours=6)).isoformat(),
+                    "end": (NOW + timedelta(hours=18)).isoformat(),
                     "reviewRequired": True,
                 },
             ],
@@ -557,6 +559,75 @@ class TestAdmissionFeatures:
             "nonConforming": False,
             "reviewRequired": True,
         }
+
+    def test_course_in_the_gap_tolerance_keeps_when_it_ended(self):
+        """A course whose last order ended is still running for the gap
+        tolerance; its end tells the worklist it is no longer prescribed"""
+        ended = NOW - timedelta(hours=10)
+        (course,) = _courses(_row(date=NOW - timedelta(days=2), expire=ended))
+        assert rule.is_ongoing(course, NOW)
+
+        (features,) = rule.admission_features(ongoing=[course], evaluations=[])[
+            "courses"
+        ]
+
+        assert features["end"] == ended.isoformat()
+
+    def test_suspended_course_keeps_the_suspension(self):
+        """A course suspended ahead ends at the suspension"""
+        suspended_at = NOW + timedelta(hours=2)
+        (course,) = _courses(
+            _row(
+                date=NOW - timedelta(hours=6),
+                expire=NOW + timedelta(hours=18),
+                suspended_date=suspended_at,
+            )
+        )
+
+        (features,) = rule.admission_features(ongoing=[course], evaluations=[])[
+            "courses"
+        ]
+
+        assert features["end"] == suspended_at.isoformat()
+
+    def test_open_ended_cpoe_order_has_no_end(self):
+        """An open-ended CPOE order runs until suspended: no end, even next to
+        a dated order of the same drug that ends later than the run"""
+        (open_ended,) = _courses(_row(date=NOW - timedelta(days=4), cpoe=True))
+        (mixed,) = _courses(
+            _row(date=NOW - timedelta(days=4), cpoe=True),
+            _row(
+                id_prescription=11,
+                date=NOW - timedelta(hours=6),
+                expire=NOW + timedelta(hours=18),
+            ),
+        )
+
+        features = rule.admission_features(
+            ongoing=[open_ended, mixed], evaluations=[]
+        )["courses"]
+
+        assert [f["end"] for f in features] == [None, None]
+
+    def test_cpoe_order_suspended_ahead_ends_at_the_suspension(self):
+        """An open-ended CPOE order suspended ahead of the run is not suspended
+        yet, but is prescribed only until its suspension"""
+        suspended_at = NOW + timedelta(hours=3)
+        (course,) = _courses(
+            _row(date=NOW - timedelta(days=4), cpoe=True, suspended_date=suspended_at)
+        )
+        assert not course.last_item.suspended
+
+        assert rule.course_active_until(course) == suspended_at.isoformat()
+
+    def test_suspended_cpoe_order_ends_at_the_suspension(self):
+        """A suspended CPOE order is no longer open-ended"""
+        suspended_at = NOW - timedelta(hours=1)
+        (course,) = _courses(
+            _row(date=NOW - timedelta(days=4), cpoe=True, suspended_date=suspended_at)
+        )
+
+        assert rule.course_active_until(course) == suspended_at.isoformat()
 
     @pytest.mark.parametrize(
         "verdicts, expected", [([True], False), ([True, False], True)]

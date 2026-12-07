@@ -548,6 +548,24 @@ def _criterion_conditions(criterion: AntimicrobialCriterionRequest, now: datetim
     return conditions
 
 
+def _active_course_conditions(now: datetime) -> list:
+    """The conditions of a course still prescribed at `now` that needs review:
+    its end (course_active_until) not reached, or none (an open-ended CPOE
+    order). A course kept before the end was stored has none either, and
+    counts as active until the rule runs on it again; one kept before
+    reviewRequired was stored needs review. The end moves only when the rule
+    runs: a daily renewal prescalc doesn't queue reads as ended from the old
+    expiry until the next full run (accepted, see the infection control doc)"""
+    return [
+        lambda value: or_(
+            value["end"].astext.is_(None),
+            value["end"].astext.cast(DateTime) > now,
+        ),
+        lambda value: func.coalesce(value["reviewRequired"].as_boolean(), True)
+        == True,
+    ]
+
+
 def _filter_features(query, filters: InfectionControlListRequest, now: datetime):
     """Apply the worklist filters kept on the record by the rule (indicadores),
     so the worklist doesn't join the prescriptions of every admission.
@@ -583,6 +601,9 @@ def _filter_features(query, filters: InfectionControlListRequest, now: datetime)
             InfectionControlAdmission.features["nonConforming"].as_boolean() == True
         )
 
+    if filters.activeCourse:
+        query = query.filter(_running_course(_active_course_conditions(now=now)))
+
     # a record running only antimicrobials exempt from review is hidden unless
     # asked for (or asked by number); one the rule never ran on has no flag
     # and is shown
@@ -606,6 +627,7 @@ def _asks_open_only(filters: InfectionControlListRequest, now: datetime) -> bool
         filters.pendingTypes
         or filters.awareLevels
         or filters.nonConforming
+        or filters.activeCourse
         or any(
             _criterion_conditions(criterion=criterion, now=now)
             for criterion in filters.antimicrobials

@@ -838,6 +838,27 @@ def plan_rule(
     return plan
 
 
+def course_active_until(course: Course) -> str | None:
+    """Until when a running course is still prescribed (its last order ends or
+    was suspended), None while it holds an open-ended CPOE order with no
+    suspension: it runs until someone suspends it (build_item ends it at the
+    time of the run, which would read as ended right after). An open-ended
+    order suspended ahead runs until its suspension. After that the course is
+    only kept for the gap tolerance (is_ongoing). Kept as a time, not as a
+    flag, so the worklist compares it with the time of the search: the rule
+    runs only a few times a day"""
+    ends = []
+    for item in course.items:
+        if item.planned_end is None and not item.suspended:
+            if item.suspended_date is None:
+                return None
+            ends.append(max(item.suspended_date, item.start))
+        else:
+            ends.append(item.end)
+
+    return dateutils.to_iso(max(ends))
+
+
 def admission_features(
     ongoing: list[Course],
     evaluations: list[AntimicrobialEvaluation],
@@ -851,8 +872,10 @@ def admission_features(
     every followed admission on each search would cost too much.
 
     Each running course (drug, substance, AWaRe level and start, so a drug can
-    be searched on a treatment day) and whether an evaluation in force judged
-    one non conforming. Nothing runs on a closed record. It holds as of the
+    be searched on a treatment day; its end, so the worklist tells a course
+    still prescribed from one kept only for the gap tolerance, see
+    course_active_until) and whether an evaluation in force judged one non
+    conforming. Nothing runs on a closed record. It holds as of the
     last time the rule ran.
 
     It also tells prescalc whether to queue the admission for the rule
@@ -879,6 +902,7 @@ def admission_features(
             "idSubstance": course.items[-1].id_substance,
             "awareLevel": course.items[-1].atb_level,
             "start": dateutils.to_iso(course.start),
+            "end": course_active_until(course),
             "reviewRequired": required,
         }
         evaluation = next(
