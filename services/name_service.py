@@ -16,7 +16,7 @@ from config import Config
 from decorators.has_permission_decorator import has_permission
 from exception.validation_error import ValidationError
 from models.appendix import SchemaConfig
-from models.enums import NoHarmENV
+from models.enums import FeatureEnum, NoHarmENV
 from models.main import User, db
 from security.permission import Permission
 from utils import aws, logger, status
@@ -38,6 +38,12 @@ EXTRA_DATA_ALLOWED_KEYS = {"fone"}
 # and are fetched again (see docs/agents/patient-names-cache.md).
 _CACHE_KEY_LABEL = "patient-names-cache-key:v1"
 _CACHE_ID_LABEL = "patient-names-cache-id:v1"
+# session features of a session that shows no patient name (a training
+# recording, a maintainer presenting): it gets no key, so it cannot open the
+# cache the same user filled in a session that does
+_NO_NAMES_FEATURES = frozenset(
+    {FeatureEnum.HIDE_NAMES.value, FeatureEnum.DISABLE_GETNAME.value}
+)
 # What a name lookup turns into a placeholder instead of raising: the upstream
 # failing (network, timeout, OAuth token refused) or answering in an unexpected
 # shape (non-JSON body, missing keys).
@@ -789,24 +795,25 @@ def generate_schema_token(schema: str, seconds: int = 120) -> str:
 
 
 def _derive_cache_value(label: str, user_id: int, schema: str) -> bytes:
-    """HMAC-SHA256 of the app secret over a label, the user and the schema"""
+    """HMAC-SHA256 of the names cache secret over a label, the user and the
+    schema"""
     message = f"{label}:{user_id}:{schema}".encode("utf-8")
+    secret = Config.NAMES_CACHE_SECRET.encode("utf-8")
 
-    return hmac.new(Config.SECRET_KEY.encode("utf-8"), message, hashlib.sha256).digest()
+    return hmac.new(secret, message, hashlib.sha256).digest()
 
 
 def derive_cache_key(user_id: int, schema: str) -> dict:
     """Key the browser encrypts its patient names cache with, and the id it
     stores that cache under, for one user in one schema.
 
-    Both are derived from the app secret: nothing is stored, and the same user
-    gets the same key at every login, so a cache written in one session is
-    read in the next. Without a session the key cannot be had, and what the
-    browser keeps on disk is unreadable.
+    Both are derived from a secret (``Config.NAMES_CACHE_SECRET``): nothing is
+    stored, and the same user gets the same key at every login, so a cache
+    written in one session is read in the next. Without a session the key
+    cannot be had, and what the browser keeps on disk is unreadable.
 
-    Not a permission check: the caller answers for whose key it hands out
-    (the login for the user it just authenticated, ``get_cache_key`` for the
-    user of the token).
+    Not a permission check, and not the rule of who gets a key: that is
+    ``session_cache_key``, which the login and ``get_cache_key`` go through.
     """
     key = _derive_cache_value(_CACHE_KEY_LABEL, user_id, schema)
     key_id = _derive_cache_value(_CACHE_ID_LABEL, user_id, schema)
@@ -817,11 +824,31 @@ def derive_cache_key(user_id: int, schema: str) -> dict:
     }
 
 
-@has_permission(Permission.READ_BASIC_FEATURES, Permission.READ_DISPENSATION)
-def get_cache_key(user_context: User) -> dict:
-    """The names cache key of the logged-in user, in the session's schema.
+def session_cache_key(user_id: int, schema: str, features: list[str]) -> dict | None:
+    """The names cache key of a session, given its user, its schema and its
+    session features (the ``features`` of the token's config), or None for a
+    session that shows no patient name.
+
+    The one rule of who gets a key, for the login and for ``get_cache_key``:
+    a session they disagreed about would get a key in one and not in the other.
+    """
+    if _NO_NAMES_FEATURES.intersection(features or []):
+        return None
+
+    return derive_cache_key(user_id=user_id, schema=schema)
+
+
+# any permission: whoever the login handed a key to gets it here too
+@has_permission(*Permission)
+def get_cache_key(user_context: User) -> dict | None:
+    """The names cache key of the logged-in user, in the session's schema, or
+    None when the session shows no patient name.
 
     The login already answers with it; this is for a browser that has a
     session but no longer the key (it is only ever kept in memory).
     """
-    return derive_cache_key(user_id=user_context.id, schema=user_context.schema)
+    features = (user_context.config or {}).get("features", [])
+
+    return session_cache_key(
+        user_id=user_context.id, schema=user_context.schema, features=features
+    )

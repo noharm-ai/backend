@@ -140,6 +140,8 @@ def test_refresh_issues_a_new_access_token(client):
 
     assert access_token
     assert _claims_of(access_token)["type"] == "access"
+    # a token: never kept by an HTTP cache
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_refresh_carries_the_original_claims_forward(client):

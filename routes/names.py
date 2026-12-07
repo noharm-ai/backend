@@ -87,6 +87,12 @@ def auth_token():
     user = User.find(get_jwt_identity())
     dbSession.setSchema(user.schema)
 
+    @after_this_request
+    def no_store(response):
+        """Keeps the getname token out of every HTTP cache"""
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     try:
         token = name_service.generate_internal_token(user=user)
         return {"status": "success", "data": token}, status.HTTP_200_OK
@@ -103,7 +109,8 @@ def auth_token():
 @app_names.route("/names/cache-key", methods=["GET"])
 @api_endpoint()
 def cache_key():
-    """Key of the browser's patient names cache"""
+    """Key of the browser's patient names cache (data is null for a session
+    that shows no patient name)"""
 
     @after_this_request
     def no_store(response):

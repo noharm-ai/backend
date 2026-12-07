@@ -56,7 +56,7 @@ if feature_service.has_feature(FeatureEnum.FEATURE_NAME):
 
 ## Configuration
 
-Environment variables in `config.py`. Required: `ENV` (development/production/test), `SECRET_KEY` (JWT), `SECRET_ID_DB_API_USER` + `DB_NAME` (`POTGRESQL_CONNECTION_STRING` replaces them in development only), `REDIS_HOST`, `REDIS_PORT`. Also: `ENCRYPTION_KEY` (sensitive data), `API_KEY` (internal API auth), `FEATURE_CONCILIATION_ALGORITHM` (default FUZZY), `RATE_LIMIT_*` (per-user rate limit). External services (S3, SQS, Lambda `SCORES_FUNCTION_NAME`/`BACKEND_FUNCTION_NAME`, Odoo, OpenAI/Azure OpenAI, Maritaca) are configured there too.
+Environment variables in `config.py`. Required: `ENV` (development/production/test), `SECRET_KEY` (JWT), `SECRET_ID_DB_API_USER` + `DB_NAME` (`POTGRESQL_CONNECTION_STRING` replaces them in development only), `REDIS_HOST`, `REDIS_PORT`. Also: `ENCRYPTION_KEY` (sensitive data), `NAMES_CACHE_SECRET` (the browsers' names cache keys; falls back to `SECRET_KEY`), `API_KEY` (internal API auth), `FEATURE_CONCILIATION_ALGORITHM` (default FUZZY), `RATE_LIMIT_*` (per-user rate limit). External services (S3, SQS, Lambda `SCORES_FUNCTION_NAME`/`BACKEND_FUNCTION_NAME`, Odoo, OpenAI/Azure OpenAI, Maritaca) are configured there too.
 
 ## Common Patterns
 

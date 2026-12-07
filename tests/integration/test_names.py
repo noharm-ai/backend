@@ -31,8 +31,11 @@ import pytest
 import requests
 from sqlalchemy import text
 
+from config import Config
+from models.enums import FeatureEnum
+from security.role import Role
 from services import name_service
-from tests.conftest import session, session_commit
+from tests.conftest import get_access, make_headers, session, session_commit
 
 # Any patient id works: nothing about the lookup touches the local patient row.
 PATIENT_ID = 1
@@ -260,6 +263,8 @@ def test_auth_token_is_signed_with_the_tenant_secret(
     assert claims["iss"] == "noharm"
     # short-lived by design (2 minutes)
     assert claims["exp"] > 0
+    # a token: never kept by an HTTP cache
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_auth_token_rejects_a_token_signed_with_another_secret(
@@ -346,6 +351,60 @@ def test_cache_key_differs_between_schemas_of_the_same_user():
     assert key["keyId"] != other_schema["keyId"]
     # the id names the cache on disk: it gives nothing of the key away
     assert key["keyId"] not in base64.b64decode(key["key"]).hex()
+
+
+def test_cache_key_has_a_secret_of_its_own(monkeypatch):
+    """The JWT secret can be rotated without dropping every browser's cache,
+    and the cache secret without logging everyone out."""
+    key = name_service.derive_cache_key(user_id=1, schema="demo")
+
+    monkeypatch.setattr(Config, "SECRET_KEY", "another-jwt-secret")
+    assert name_service.derive_cache_key(user_id=1, schema="demo") == key
+
+    monkeypatch.setattr(Config, "NAMES_CACHE_SECRET", "another-cache-secret")
+    rotated = name_service.derive_cache_key(user_id=1, schema="demo")
+    assert rotated["key"] != key["key"]
+    assert rotated["keyId"] != key["keyId"]
+
+
+@pytest.mark.parametrize(
+    "role", [Role.ORGANIZATION_MANAGER.value, Role.SERVICE_INTEGRATOR.value]
+)
+def test_cache_key_is_given_to_whoever_the_login_gave_it_to(client, role):
+    """The endpoint is as open as the login: a role with none of the app's read
+    permissions is not answered 401 for the key its login handed over."""
+    login = client.post("/authenticate", json={"email": "demo", "password": "demo"})
+    headers = make_headers(get_access(client, roles=[role]))
+
+    response = _cache_key(client, headers)
+
+    assert response.status_code == 200
+    assert response.get_json()["data"] == login.get_json()["namesCacheKey"]
+
+
+@pytest.mark.parametrize(
+    "features",
+    [
+        [FeatureEnum.HIDE_NAMES.value],
+        [FeatureEnum.DISABLE_GETNAME.value],
+        ["OTHER", FeatureEnum.HIDE_NAMES.value, FeatureEnum.DISABLE_GETNAME.value],
+    ],
+)
+def test_a_session_that_shows_no_names_gets_no_cache_key(features):
+    """Its user and schema are those of a session that does show them: with
+    the same key it would open the cache holding the real names."""
+    assert (
+        name_service.session_cache_key(user_id=1, schema="demo", features=features)
+        is None
+    )
+
+
+@pytest.mark.parametrize("features", [None, [], ["OTHER"]])
+def test_any_other_session_gets_the_cache_key(features):
+    """No session features, or others, change nothing."""
+    assert name_service.session_cache_key(
+        user_id=1, schema="demo", features=features
+    ) == name_service.derive_cache_key(user_id=1, schema="demo")
 
 
 def test_login_answers_with_the_cache_key(client, analyst_headers):

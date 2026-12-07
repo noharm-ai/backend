@@ -20,8 +20,9 @@ app_auth = Blueprint("app_auth", __name__)
 
 
 def _no_store(response):
-    """Marks a login answer as never cacheable: it carries the tokens and the
-    key of the browser's names cache (docs/agents/patient-names-cache.md)"""
+    """Marks an answer that carries tokens as never cacheable: the logins (with
+    the key of the browser's names cache, docs/agents/patient-names-cache.md)
+    and the token refresh"""
     response.headers["Cache-Control"] = "no-store"
 
 
@@ -165,6 +166,13 @@ def get_auth_provider(schema):
 def refreshToken():
     current_user = get_jwt_identity()
     current_claims = get_jwt()
+
+    @after_this_request
+    def after_refresh(response):
+        """Keeps the new access token out of HTTP caches"""
+        _no_store(response)
+
+        return response
 
     try:
         result = auth_service.refresh_token(

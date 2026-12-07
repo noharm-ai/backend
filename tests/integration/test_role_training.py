@@ -4,7 +4,7 @@ from models.appendix import SchemaConfig
 from models.enums import FeatureEnum
 from security.permission import Permission
 from security.role import Role
-from tests.conftest import session
+from tests.conftest import make_headers, session
 
 PRESCRIPTION = "20"
 PRESCRIPTIONDRUG = "20"
@@ -143,6 +143,30 @@ def test_admin_can_switch_to_training_role(client, admin_headers):
     assert data["roles"] == [Role.TRAINING.value]
     assert FeatureEnum.HIDE_NAMES.value in data["userFeatures"]
     assert FeatureEnum.DISABLE_GETNAME.value in data["userFeatures"]
+
+
+def test_a_training_session_gets_no_names_cache_key(client, admin_headers):
+    """A recording shows no patient name: the session gets no key, so the cache
+    the same user filled in the same schema stays closed to it."""
+    normal = client.post(
+        "/switch-schema", json={"schema": "teste"}, headers=admin_headers
+    ).get_json()["data"]
+    assert normal["namesCacheKey"] is not None
+
+    training = client.post(
+        "/switch-schema",
+        json={"schema": "teste", "runAsRole": Role.TRAINING.value},
+        headers=admin_headers,
+    ).get_json()["data"]
+    assert training["namesCacheKey"] is None
+
+    # and cannot ask for it either
+    response = client.get(
+        "/names/cache-key", headers=make_headers(training["access_token"])
+    )
+    assert response.status_code == 200
+    assert response.get_json()["data"] is None
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_curator_can_switch_to_training_role(client, curator_headers):
