@@ -132,8 +132,11 @@ _DIAGNOSIS_LABELS = {
     "not_configured": "URL do getname não configurada",
     "mixed_content": "Getname em http: o navegador bloqueia a chamada a partir de uma página https",
     "local_network_denied": "O navegador não permite que a NoHarm acesse a rede local",
+    # (a page build from before the permission step sends this after it did
+    # call the getname: the words hold for both)
     "permission_pending": (
-        "A permissão de rede local do navegador ficou sem resposta: o getname não foi avaliado"
+        "A permissão de rede local do navegador ficou sem resposta: sem ela o teste "
+        "não diz se o getname responde"
     ),
     "unreachable_timeout": "Sem resposta do getname: a rede deste computador não chega até ele",
     "unreachable": "Getname inacessível (DNS, conexão recusada ou certificado inválido)",
@@ -438,19 +441,62 @@ def _client_ip(value: str | None) -> str | None:
         return None
 
 
-def _permission_unanswered(extra: dict) -> bool:
-    """Whether a run judged the network with the browser's local network
-    permission still unanswered (the person said the browser asked nothing).
-    A silence may then be the browser holding the request, not a firewall -
-    unless the getname's own tab, which needs no permission, was silent too."""
-    checks = extra["checks"]
+# The browser permission a call to each kind of address needs (the frontend's
+# PERMISSION_BY_SPACE); a browser from before the split reports one for both.
+_PERMISSION_BY_SPACE = {
+    "private": "local-network",
+    "hostname": "local-network",
+    "loopback": "loopback-network",
+}
+_LEGACY_PERMISSION = "local-network-access"
 
-    return any(
+
+def _permission_state(environment: dict) -> str | None:
+    """The browser's answer for the permission the getname's address needs, as
+    the page read it at the end of the run; None when it needs none or the
+    browser has no such permission"""
+    name = _PERMISSION_BY_SPACE.get(environment.get("targetAddressSpace"))
+    if name is None:
+        return None
+
+    permissions = environment.get("permissions") or {}
+
+    return permissions.get(name, permissions.get(_LEGACY_PERMISSION))
+
+
+def _permission_unanswered(extra: dict) -> bool:
+    """Whether a run judged the getname with the browser's local network
+    permission still unanswered: its permission step says so (the person said
+    the browser asked nothing) or, for a page build without that step, the
+    state the browser reported does. What the page could not call may then be
+    the browser holding the request - unless the getname's own tab, which
+    needs no permission, was silent too."""
+    checks = extra["checks"]
+    pending = any(
         check["id"] == "permission" and check["code"] == "permission_pending"
         for check in checks
-    ) and not any(
+    )
+
+    return (pending or _permission_state(extra["environment"]) == "prompt") and not any(
         check["id"] == "manual" and check["code"] == "saw_timeout" for check in checks
     )
+
+
+# What the staff reads before sending IT a message written while the permission
+# had no answer, by diagnosis: the cause the message names is then in doubt.
+_UNANSWERED_CAVEATS = {
+    "unreachable_timeout": (
+        "neste teste a permissão de rede local do navegador ainda estava sem "
+        "resposta. A falta de resposta pode ser o navegador segurando a chamada, e "
+        "não a rede: confirme com um teste em que a permissão apareça como permitida."
+    ),
+    "blocked_by_browser": (
+        "neste teste a permissão de rede local do navegador ainda estava sem "
+        "resposta, e essa é a causa mais provável do bloqueio. Antes de acionar a "
+        "TI, peça a quem testou que permita o acesso à rede local no navegador e "
+        "repita o teste."
+    ),
+}
 
 
 def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
@@ -497,12 +543,10 @@ def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
         ]
 
     caveat = ""
-    if extra["diagnosis"] == "unreachable_timeout" and _permission_unanswered(extra):
+    if extra["diagnosis"] in _UNANSWERED_CAVEATS and _permission_unanswered(extra):
         caveat = (
-            "<p><strong>Antes de enviar:</strong> neste teste a permissão de rede "
-            "local do navegador ainda estava sem resposta. A falta de resposta pode "
-            "ser o navegador segurando a chamada, e não a rede: confirme com um teste "
-            "em que a permissão apareça como permitida.</p>"
+            "<p><strong>Antes de enviar:</strong> "
+            f"{_UNANSWERED_CAVEATS[extra['diagnosis']]}</p>"
         )
 
     return (
@@ -515,9 +559,15 @@ def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
 
 
 def _code_label(code: str | None) -> str:
-    """What a step found, in words: what the person saw in a tab, or what the
-    page's test ran into"""
-    return _OBSERVATION_LABELS.get(code) or _CODE_LABELS.get(code) or code or "-"
+    """What a step found, in words (what the person saw in a tab, or what the
+    page's test ran into), followed by the code itself: two codes may read the
+    same, and the code is what admin lists the result by"""
+    if not code:
+        return "-"
+
+    label = _OBSERVATION_LABELS.get(code) or _CODE_LABELS.get(code)
+
+    return f"{label} ({code})" if label else code
 
 
 def _receipt_html(
@@ -570,7 +620,7 @@ def _receipt_html(
         "login. Os dados abaixo foram informados pela página.</p>"
         f"<table>{rows}</table>"
         "<h4>Etapas</h4>"
-        "<table><tr><th>Etapa</th><th>Resultado</th><th>Código</th>"
+        "<table><tr><th>Etapa</th><th>Resultado</th><th>O que encontrou (código)</th>"
         "<th>HTTP</th><th>ms</th><th>Detalhe</th></tr>"
         f"{checks}</table>"
         f"{_it_message_html(plan=plan, extra=extra, client_ip=client_ip)}"
