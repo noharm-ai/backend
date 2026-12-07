@@ -64,6 +64,9 @@ _STATUS_LABELS = {
 _CHECK_LABELS = {
     "config": "Configuração do getname",
     "environment": "Navegador",
+    # settled before the getname is judged (see the doc: "The permission comes
+    # before the getname")
+    "permission": "Permissão de acesso à rede local (navegador)",
     "reachability": "Acesso ao getname",
     "health": "Serviço (health)",
     "database": "Banco de dados do hospital",
@@ -90,7 +93,9 @@ _DIAGNOSIS_LABELS = {
     "not_configured": "URL do getname não configurada",
     "mixed_content": "Getname em http: o navegador bloqueia a chamada a partir de uma página https",
     "local_network_denied": "O navegador não permite que a NoHarm acesse a rede local",
-    "permission_pending": "Sem resposta enquanto o navegador aguardava a permissão de rede local",
+    "permission_pending": (
+        "A permissão de rede local do navegador ficou sem resposta: o getname não foi avaliado"
+    ),
     "unreachable_timeout": "Sem resposta do getname: a rede deste computador não chega até ele",
     "unreachable": "Getname inacessível (DNS, conexão recusada ou certificado inválido)",
     "certificate": "O navegador não aceita o certificado https do getname",
@@ -394,6 +399,21 @@ def _client_ip(value: str | None) -> str | None:
         return None
 
 
+def _permission_unanswered(extra: dict) -> bool:
+    """Whether a run judged the network with the browser's local network
+    permission still unanswered (the person said the browser asked nothing).
+    A silence may then be the browser holding the request, not a firewall -
+    unless the getname's own tab, which needs no permission, was silent too."""
+    checks = extra["checks"]
+
+    return any(
+        check["id"] == "permission" and check["code"] == "permission_pending"
+        for check in checks
+    ) and not any(
+        check["id"] == "manual" and check["code"] == "saw_timeout" for check in checks
+    )
+
+
 def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
     """The message the NoHarm staff can send to the hospital's IT, when the
     diagnosis is something IT has to act on; empty otherwise. The person who
@@ -437,10 +457,20 @@ def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
             "interno do computador não é visível para a NoHarm).",
         ]
 
+    caveat = ""
+    if extra["diagnosis"] == "unreachable_timeout" and _permission_unanswered(extra):
+        caveat = (
+            "<p><strong>Antes de enviar:</strong> neste teste a permissão de rede "
+            "local do navegador ainda estava sem resposta. A falta de resposta pode "
+            "ser o navegador segurando a chamada, e não a rede: confirme com um teste "
+            "em que a permissão apareça como permitida.</p>"
+        )
+
     return (
         "<h4>Mensagem sugerida para a TI do hospital</h4>"
         "<p>Quem executou o teste não foi orientado a procurar a TI: o contato é "
         "nosso.</p>"
+        f"{caveat}"
         f"<blockquote>{'<br/>'.join(str(escape(line)) for line in lines)}</blockquote>"
     )
 

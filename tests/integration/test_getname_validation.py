@@ -867,6 +867,64 @@ def test_ticket_carries_the_message_for_the_hospital_it(client, getname_setup):
     assert "Servidor do getname: getname.example.org, porta 443 (https)" in description
     assert f"Site que faz as chamadas: {APP_ORIGIN}" in description
     assert "liberar o acesso da rede dos computadores" in description
+    # the permission was not in doubt in this run: nothing to check before sending
+    assert "Antes de enviar" not in description
+
+
+def test_message_for_it_warns_when_the_permission_was_left_unanswered(
+    client, getname_setup
+):
+    """A silence judged while the browser's local network permission had no
+    answer may be the browser holding the request: the staff is told before
+    they send IT after a firewall. The permission is a step of its own, read
+    on the receipt by its label."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="unreachable_timeout",
+        checks=[
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "timeout"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Permissão de acesso à rede local (navegador)" in description
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" in description
+
+
+def test_message_for_it_trusts_a_silence_the_getname_tab_showed_too(
+    client, getname_setup
+):
+    """A tab needs no permission: when the getname opened there was silent as
+    well, the network is the cause whatever the permission says."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="unreachable_timeout",
+        checks=[
+            {"id": "manual", "status": "warning", "code": "saw_timeout"},
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "unreachable"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" not in description
 
 
 def test_ticket_names_the_browser_in_words(client, getname_setup):
