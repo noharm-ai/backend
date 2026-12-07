@@ -501,7 +501,9 @@ def _active_course_conditions(now: datetime) -> list:
     its end (course_active_until) not reached, or none (an open-ended CPOE
     order). A course kept before the end was stored has none either, and
     counts as active until the rule runs on it again; one kept before
-    reviewRequired was stored needs review"""
+    reviewRequired was stored needs review. The end moves only when the rule
+    runs: a daily renewal prescalc doesn't queue reads as ended from the old
+    expiry until the next full run (accepted, see the infection control doc)"""
     return [
         lambda value: or_(
             value["end"].astext.is_(None),
