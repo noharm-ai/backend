@@ -688,9 +688,11 @@ def list_admissions(
     now: datetime,
 ):
     """Followed admissions with the given statuses matching the worklist
-    filters, with the bed and department of their latest prescription-day.
-    The open ones first, longest in their status first, then the closed ones,
-    latest closed first"""
+    filters, with the bed, department and global score of their latest
+    prescription-day. The open ones first, longest in their status first, then
+    the closed ones, latest closed first; with filters.orderBy "globalScore",
+    the highest global score first (none last), then in that order"""
+    global_score = Prescription.features["globalScore"].astext.cast(Integer)
     query = (
         _worklist_query(
             entities=[
@@ -698,6 +700,7 @@ def list_admissions(
                 Patient,
                 Prescription.bed.label("bed"),
                 Department.name.label("department"),
+                global_score.label("global_score"),
             ],
             statuses=statuses,
             filters=filters,
@@ -719,17 +722,16 @@ def list_admissions(
     is_closed = (
         InfectionControlAdmission.status == InfectionControlStatusEnum.CLOSED.value
     )
-    return (
-        query.order_by(
-            is_closed,
-            case((is_closed, None), else_=InfectionControlAdmission.status_date),
-            InfectionControlAdmission.status_date.desc(),
-            InfectionControlAdmission.admission_number,
-        )
-        .limit(filters.limit)
-        .offset(filters.offset)
-        .all()
-    )
+    order = [
+        is_closed,
+        case((is_closed, None), else_=InfectionControlAdmission.status_date),
+        InfectionControlAdmission.status_date.desc(),
+        InfectionControlAdmission.admission_number,
+    ]
+    if filters.orderBy == "globalScore":
+        order.insert(0, global_score.desc().nulls_last())
+
+    return query.order_by(*order).limit(filters.limit).offset(filters.offset).all()
 
 
 def count_admissions(

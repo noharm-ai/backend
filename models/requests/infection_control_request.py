@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, Field
@@ -119,6 +119,11 @@ class InfectionControlListRequest(BaseModel):
     # closed admissions are listed only within this many days of closing,
     # unless asked by admission number: they grow without end
     closedDays: int = Field(default=30, ge=1, le=365)
+    # the order of the list, before the limit cuts it: "status" (the open
+    # ones longest in their status first, then the closed ones latest closed
+    # first) or "globalScore" (the highest global score of the latest
+    # prescription-day first, none last, then as "status")
+    orderBy: Literal["status", "globalScore"] = "status"
     limit: int = Field(default=100, ge=1, le=500)
     offset: int = Field(default=0, ge=0)
 

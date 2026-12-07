@@ -500,6 +500,83 @@ def test_worklist_lists_open_first_and_latest_closed_first(
     ]
 
 
+def _set_global_score(admission_number, score):
+    """Give the prescription-day the record points at a global score, as
+    prescalc keeps it on indicadores (None removes it)"""
+    session.execute(
+        text(
+            "UPDATE demo.prescricao SET indicadores = CAST(:features AS json) "
+            "WHERE fkprescricao = (SELECT fkprescricao_ultima "
+            "FROM demo.ci_atendimento WHERE nratendimento = :admission)"
+        ),
+        {
+            "features": "{}" if score is None else f'{{"globalScore": {score}}}',
+            "admission": admission_number,
+        },
+    )
+    session_commit()
+
+
+def test_worklist_orders_by_global_score(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+    third_admission,
+):
+    """Each admission brings the global score of its latest prescription-day;
+    ordered by it, the highest comes first and one without it last, in the
+    list the limit cuts"""
+    for admission_number in (admission, second_admission, third_admission):
+        _prescribe_today(admission_number)
+    _set_global_score(admission, None)
+    _set_global_score(second_admission, 12)
+    _set_global_score(third_admission, 95)
+
+    def listed(**params):
+        response = client.post(
+            "/infection-control/admissions",
+            json={
+                "status": [PENDING, REVISED],
+                "admissionNumbers": [admission, second_admission, third_admission],
+                **params,
+            },
+            headers=infection_controller_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+        return [
+            (a["admissionNumber"], a["globalScore"])
+            for a in response.get_json()["data"]["admissions"]
+        ]
+
+    assert listed(orderBy="globalScore") == [
+        (third_admission, 95),
+        (second_admission, 12),
+        (admission, None),
+    ]
+    assert listed(orderBy="globalScore", limit=1) == [(third_admission, 95)]
+    # the default order is kept: longest in their status first
+    assert [number for number, _ in listed()] == [
+        admission,
+        second_admission,
+        third_admission,
+    ]
+
+
+def test_worklist_refuses_an_unknown_order(
+    client, infection_controller_headers, infection_control, admission
+):
+    """Only the orders the worklist offers are taken"""
+    response = client.post(
+        "/infection-control/admissions",
+        json={"status": [PENDING], "orderBy": "name"},
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
 def test_worklist_asks_for_more_filters_when_too_slow(
     client, infection_controller_headers, infection_control, admission, monkeypatch
 ):

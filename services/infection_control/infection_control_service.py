@@ -1070,7 +1070,8 @@ def _search_admissions(
 @has_permission(Permission.READ_INFECTION_CONTROL)
 def list_admissions(request_data: InfectionControlListRequest):
     """Followed admissions for the worklist: the open ones longest in their
-    status first, then the closed ones latest closed first"""
+    status first, then the closed ones latest closed first (or the highest
+    global score first, request_data.orderBy)"""
     _check_feature()
 
     statuses = request_data.status or [
@@ -1109,6 +1110,8 @@ def list_admissions(request_data: InfectionControlListRequest):
                 ),
                 "bed": row.bed,
                 "department": row.department,
+                # of the latest prescription-day, as the prioritization shows it
+                "globalScore": row.global_score,
                 "status": admission.status,
                 "statusDate": dateutils.to_iso(admission.status_date),
                 "nextReviewDate": dateutils.to_iso(admission.next_review_date),
