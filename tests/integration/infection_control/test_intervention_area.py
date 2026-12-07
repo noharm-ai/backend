@@ -7,9 +7,13 @@ registered for an admission with what a new one can be registered on"""
 import pytest
 from sqlalchemy import text
 
-from models.enums import InterventionAuditEnum, InterventionOriginEnum
+from models.enums import FeatureEnum, InterventionAuditEnum, InterventionOriginEnum
 from security.role import Role
 from tests.conftest import session, session_commit
+from tests.integration.infection_control.conftest import (
+    _read_features,
+    _write_features,
+)
 from tests.integration.infection_control.helpers import (
     ADULT_SEGMENT,
     ANTIMICROBIAL_DRUG,
@@ -594,6 +598,79 @@ def test_update_refuses_an_intervention_with_outcome(
     (intervention,) = _interventions(admission)
     assert intervention["observacao"] is None
     assert intervention["status"] == "a"
+
+
+def _screening_update(client, admission, id_intervention, **payload):
+    """PUT /intervention without the origin (the screening's call), by a user
+    who only has infection control"""
+    response = client.put(
+        "/intervention",
+        json={
+            "idIntervention": id_intervention,
+            "admissionNumber": admission,
+            **payload,
+        },
+        headers=_as(client, Role.INFECTION_CONTROLLER),
+    )
+    session_commit()
+    return response
+
+
+def test_update_without_origin_refuses_an_intervention_with_outcome(
+    client, infection_control, admission, reasons, interventions
+):
+    """Without WRITE_PRESCRIPTION, leaving out the origin doesn't change an
+    intervention with an outcome either: 400, nothing changes"""
+    id_prescription = _prescribe_today(admission)
+    id_intervention = _registered(client, admission, id_prescription)
+    response = client.post(
+        "/intervention/set-outcome",
+        json=_outcome(id_intervention),
+        headers=_as(client, Role.INFECTION_CONTROLLER),
+    )
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    session_commit()
+
+    response = _screening_update(
+        client,
+        admission,
+        id_intervention,
+        status="s",
+        idPrescriptionDrug=f"{id_prescription}001",
+        idInterventionReason=[REASON_IC_SUSPENSION],
+        observation="Sem origem",
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    (intervention,) = _interventions(admission)
+    assert intervention["status"] == "a"
+    assert intervention["idmotivointervencao"] == [REASON_IC]
+    assert intervention["observacao"] is None
+
+
+def test_update_without_origin_requires_the_feature(
+    client, infection_control, admission, reasons, interventions
+):
+    """Without WRITE_PRESCRIPTION, leaving out the origin doesn't skip the
+    infection control feature: 400 once it is off, nothing changes"""
+    id_prescription = _prescribe_today(admission)
+    id_intervention = _registered(client, admission, id_prescription)
+    _write_features(
+        [f for f in _read_features() if f != FeatureEnum.INFECTION_CONTROL.value]
+    )
+
+    response = _screening_update(
+        client,
+        admission,
+        id_intervention,
+        status="s",
+        idPrescriptionDrug=f"{id_prescription}001",
+        observation="Sem a funcionalidade",
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    (intervention,) = _interventions(admission)
+    assert intervention["observacao"] is None
 
 
 def test_update_refuses_screening_interventions(

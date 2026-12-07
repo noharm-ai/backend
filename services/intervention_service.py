@@ -14,6 +14,7 @@ from models.enums import (
     InterventionAuditEnum,
     InterventionEconomyTypeEnum,
     InterventionOriginEnum,
+    InterventionStatusEnum,
 )
 from models.main import Drug, User, db
 from models.prescription import (
@@ -536,6 +537,27 @@ def validate_origin_permission(intervention: Intervention, user: User):
         raise AuthorizationError()
 
 
+def validate_infection_control_change(intervention: Intervention):
+    """What infection control may change of an intervention it keeps, with or
+    without the origin (infection_control_service.save_intervention, or the
+    screening's path for a user without WRITE_PRESCRIPTION): only with the
+    feature on, and only a pending one (an outcome is undone first, with
+    set-outcome)"""
+    if not feature_service.has_feature(FeatureEnum.INFECTION_CONTROL):
+        raise ValidationError(
+            "Controle de infecção não está habilitado",
+            "errors.businessRules",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    if intervention.status != InterventionStatusEnum.PENDING.value:
+        raise ValidationError(
+            "Intervenção com desfecho não pode ser alterada",
+            "errors.invalidRecord",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+
 def _validate_reasons_permission(reasons: list[InterventionReason], user: User):
     """Without WRITE_PRESCRIPTION (infection control only), the reasons are the
     ones flagged for infection control"""
@@ -644,6 +666,12 @@ def save_intervention(
             )
 
         validate_origin_permission(intervention=i, user=user_context)
+
+        # infection control only: the same rules as from its own page
+        if Permission.WRITE_PRESCRIPTION not in Role.get_permissions_from_user(
+            user=user_context
+        ):
+            validate_infection_control_change(i)
 
         if i.status in ["a", "n", "x", "j"] and new_status != "s":
             raise ValidationError(

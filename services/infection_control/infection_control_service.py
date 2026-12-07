@@ -35,13 +35,7 @@ from models.infection_control import (
     InfectionControlReview,
 )
 from models.main import User, db
-from models.appendix import Frequency, MeasureUnit
-from models.prescription import (
-    Intervention,
-    Prescription,
-    PrescriptionClinicalNote,
-    PrescriptionDrug,
-)
+from models.prescription import Prescription, PrescriptionClinicalNote
 from models.requests.infection_control_request import (
     AntimicrobialEvaluationRequest,
     ExamTriggersSaveRequest,
@@ -932,21 +926,8 @@ def _drug_targets(admission_courses: rule.AdmissionCourses) -> list[dict]:
     if not latest:
         return []
 
-    rows = (
-        db.session.query(PrescriptionDrug, MeasureUnit, Frequency)
-        .join(Prescription, Prescription.id == PrescriptionDrug.idPrescription)
-        .outerjoin(
-            MeasureUnit,
-            (MeasureUnit.id == PrescriptionDrug.idMeasureUnit)
-            & (MeasureUnit.idHospital == Prescription.idHospital),
-        )
-        .outerjoin(
-            Frequency,
-            (Frequency.id == PrescriptionDrug.idFrequency)
-            & (Frequency.idHospital == Prescription.idHospital),
-        )
-        .filter(PrescriptionDrug.id.in_(latest.keys()))
-        .all()
+    rows = infection_control_repository.get_prescription_drugs_with_posology(
+        id_prescription_drugs=set(latest.keys())
     )
 
     targets = [
@@ -1025,20 +1006,14 @@ def save_intervention(user_context: User, **intervention):
 
     id_intervention = intervention.get("id_intervention")
     if id_intervention:
-        existing = db.session.get(Intervention, id_intervention)
+        existing = infection_control_repository.get_intervention(id_intervention)
         if existing is None or not intervention_service.is_infection_control(existing):
             raise ValidationError(
                 "Registro inválido",
                 "errors.invalidRecord",
                 status.HTTP_400_BAD_REQUEST,
             )
-        # an outcome is undone before the intervention changes
-        if existing.status != "s":
-            raise ValidationError(
-                "Intervenção com desfecho não pode ser alterada",
-                "errors.invalidRecord",
-                status.HTTP_400_BAD_REQUEST,
-            )
+        intervention_service.validate_infection_control_change(existing)
     else:
         intervention.update(_validate_new_target(intervention))
 
