@@ -65,6 +65,9 @@ _STATUS_LABELS = {
 _CHECK_LABELS = {
     "config": "Configuração do getname",
     "environment": "Navegador",
+    # settled before the getname is judged (see the doc: "The permission comes
+    # before the getname")
+    "permission": "Permissão de acesso à rede local (navegador)",
     "reachability": "Acesso ao getname",
     "health": "Serviço (health)",
     "database": "Banco de dados do hospital",
@@ -85,13 +88,57 @@ _OBSERVATION_LABELS = {
     "saw_timeout": "Não respondeu",
 }
 
+# What each step found, in words: the page shows the person none of it (only the
+# outcome and what to do), so the ticket is where a step is read. A code
+# without a label here shows as it came.
+_CODE_LABELS = {
+    "resolved_by_backend": "Os nomes são resolvidos pelos servidores da NoHarm",
+    "not_configured": "URL do getname não configurada",
+    "mixed_content_risk": "O getname usa http e a página da NoHarm usa https",
+    "local_network_denied": "Acesso à rede local bloqueado no navegador",
+    "mixed_content": "Chamada http bloqueada a partir de uma página https",
+    "unreachable": "Sem conexão com o getname",
+    "timeout": "Sem resposta do getname",
+    "cors": "O getname respondeu, mas recusa esta origem",
+    "legacy_version": "Versão antiga do getname, sem health check",
+    "http_error": "O getname respondeu com erro",
+    "not_healthy": "A resposta não é de um getname saudável",
+    "request_failed": "A consulta ao estado do getname falhou",
+    "database_timeout": "O getname não respondeu sobre o banco de dados",
+    "unhealthy": "O getname não consegue acessar o banco de dados",
+    "not_available": "Não informado por esta versão do getname",
+    "auth_disabled_on_getname": "A configuração pede autenticação, mas o getname não exige",
+    "auth_required_by_getname": "O getname exige autenticação, mas a configuração não envia",
+    "not_tested": "Não testado nesta configuração",
+    "token_unavailable": "A NoHarm não conseguiu gerar o token do getname",
+    "preflight_blocked": "O navegador bloqueou a consulta (CORS)",
+    "lookup_timeout": "A consulta não respondeu",
+    "found": "Consulta respondida",
+    "not_found_as_expected": "Consulta respondida (paciente de teste inexistente, como esperado)",
+    "token_refused": "O getname recusou o token da NoHarm",
+    "unauthorized": "O getname recusou a consulta sem autenticação",
+    "lookup_error": "A consulta retornou erro",
+    "permission_pending": "O navegador ainda não recebeu a permissão de acesso à rede local",
+    "permission_granted": "Permitida neste navegador",
+    "permission_not_required": "Não foi necessária para este endereço",
+    "custom_headers": (
+        "A NoHarm usa cabeçalhos próprios neste getname, que a página de validação não testa"
+    ),
+    "answered": "Consulta respondida",
+}
+
 _DIAGNOSIS_LABELS = {
     "ok": "Getname acessível e funcionando",
     "not_applicable": "Os nomes deste schema são resolvidos pelos servidores da NoHarm",
     "not_configured": "URL do getname não configurada",
     "mixed_content": "Getname em http: o navegador bloqueia a chamada a partir de uma página https",
     "local_network_denied": "O navegador não permite que a NoHarm acesse a rede local",
-    "permission_pending": "Sem resposta enquanto o navegador aguardava a permissão de rede local",
+    # (a page build from before the permission step sends this after it did
+    # call the getname: the words hold for both)
+    "permission_pending": (
+        "A permissão de rede local do navegador ficou sem resposta: sem ela o teste "
+        "não diz se o getname responde"
+    ),
     "unreachable_timeout": "Sem resposta do getname: a rede deste computador não chega até ele",
     "unreachable": "Getname inacessível (DNS, conexão recusada ou certificado inválido)",
     "certificate": "O navegador não aceita o certificado https do getname",
@@ -397,6 +444,64 @@ def _client_ip(value: str | None) -> str | None:
         return None
 
 
+# The browser permission a call to each kind of address needs (the frontend's
+# PERMISSION_BY_SPACE); a browser from before the split reports one for both.
+_PERMISSION_BY_SPACE = {
+    "private": "local-network",
+    "hostname": "local-network",
+    "loopback": "loopback-network",
+}
+_LEGACY_PERMISSION = "local-network-access"
+
+
+def _permission_state(environment: dict) -> str | None:
+    """The browser's answer for the permission the getname's address needs, as
+    the page read it at the end of the run; None when it needs none or the
+    browser has no such permission"""
+    name = _PERMISSION_BY_SPACE.get(environment.get("targetAddressSpace"))
+    if name is None:
+        return None
+
+    permissions = environment.get("permissions") or {}
+
+    return permissions.get(name, permissions.get(_LEGACY_PERMISSION))
+
+
+def _permission_unanswered(extra: dict) -> bool:
+    """Whether a run judged the getname with the browser's local network
+    permission still unanswered: its permission step says so (the person said
+    the browser asked nothing) or, for a page build without that step, the
+    state the browser reported does. What the page could not call may then be
+    the browser holding the request - unless the getname's own tab, which
+    needs no permission, was silent too."""
+    checks = extra["checks"]
+    pending = any(
+        check["id"] == "permission" and check["code"] == "permission_pending"
+        for check in checks
+    )
+
+    return (pending or _permission_state(extra["environment"]) == "prompt") and not any(
+        check["id"] == "manual" and check["code"] == "saw_timeout" for check in checks
+    )
+
+
+# What the staff reads before sending IT a message written while the permission
+# had no answer, by diagnosis: the cause the message names is then in doubt.
+_UNANSWERED_CAVEATS = {
+    "unreachable_timeout": (
+        "neste teste a permissão de rede local do navegador ainda estava sem "
+        "resposta. A falta de resposta pode ser o navegador segurando a chamada, e "
+        "não a rede: confirme com um teste em que a permissão apareça como permitida."
+    ),
+    "blocked_by_browser": (
+        "neste teste a permissão de rede local do navegador ainda estava sem "
+        "resposta, e essa é a causa mais provável do bloqueio. Antes de acionar a "
+        "TI, peça a quem testou que permita o acesso à rede local no navegador e "
+        "repita o teste."
+    ),
+}
+
+
 def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
     """The message the NoHarm staff can send to the hospital's IT, when the
     diagnosis is something IT has to act on; empty otherwise. The person who
@@ -440,12 +545,32 @@ def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
             "interno do computador não é visível para a NoHarm).",
         ]
 
+    caveat = ""
+    if extra["diagnosis"] in _UNANSWERED_CAVEATS and _permission_unanswered(extra):
+        caveat = (
+            "<p><strong>Antes de enviar:</strong> "
+            f"{_UNANSWERED_CAVEATS[extra['diagnosis']]}</p>"
+        )
+
     return (
         "<h4>Mensagem sugerida para a TI do hospital</h4>"
         "<p>Quem executou o teste não foi orientado a procurar a TI: o contato é "
         "nosso.</p>"
+        f"{caveat}"
         f"<blockquote>{'<br/>'.join(str(escape(line)) for line in lines)}</blockquote>"
     )
+
+
+def _code_label(code: str | None) -> str:
+    """What a step found, in words (what the person saw in a tab, or what the
+    page's test ran into), followed by the code itself: two codes may read the
+    same, and the code is what admin lists the result by"""
+    if not code:
+        return "-"
+
+    label = _OBSERVATION_LABELS.get(code) or _CODE_LABELS.get(code)
+
+    return f"{label} ({code})" if label else code
 
 
 def _receipt_html(
@@ -484,7 +609,7 @@ def _receipt_html(
         "<tr>"
         f"<td>{escape(_CHECK_LABELS.get(check['id'], check['id']))}</td>"
         f"<td>{escape(_STATUS_LABELS.get(check['status'], check['status']))}</td>"
-        f"<td>{escape(_OBSERVATION_LABELS.get(check['code'], check['code']) or '-')}</td>"
+        f"<td>{escape(_code_label(check['code']))}</td>"
         f"<td>{escape(check['http_status'] if check['http_status'] is not None else '-')}</td>"
         f"<td>{escape(check['duration_ms'] if check['duration_ms'] is not None else '-')}</td>"
         f"<td>{escape(check['detail'] or '')}</td>"
@@ -498,7 +623,7 @@ def _receipt_html(
         "login. Os dados abaixo foram informados pela página.</p>"
         f"<table>{rows}</table>"
         "<h4>Etapas</h4>"
-        "<table><tr><th>Etapa</th><th>Resultado</th><th>Código</th>"
+        "<table><tr><th>Etapa</th><th>Resultado</th><th>O que encontrou (código)</th>"
         "<th>HTTP</th><th>ms</th><th>Detalhe</th></tr>"
         f"{checks}</table>"
         f"{_it_message_html(plan=plan, extra=extra, client_ip=client_ip)}"

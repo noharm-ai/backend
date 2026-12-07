@@ -843,6 +843,10 @@ def test_what_the_person_saw_names_the_cause_on_the_ticket(client, getname_setup
     assert "O navegador não aceita o certificado https do getname" in description
     assert "O que apareceu ao abrir o getname em uma aba" in description
     assert "Aviso de segurança (certificado)" in description
+    # the page shows the person no step: what each one found is read here, in
+    # words, with the code admin lists the result by
+    assert "Sem conexão com o getname (unreachable)" in description
+    assert "Aviso de segurança (certificado) (saw_security_warning)" in description
     assert _results()[0]["extra"]["checks"][0]["code"] == "saw_security_warning"
 
 
@@ -867,6 +871,125 @@ def test_ticket_carries_the_message_for_the_hospital_it(client, getname_setup):
     assert "Servidor do getname: getname.example.org, porta 443 (https)" in description
     assert f"Site que faz as chamadas: {APP_ORIGIN}" in description
     assert "liberar o acesso da rede dos computadores" in description
+    # the permission was not in doubt in this run: nothing to check before sending
+    assert "Antes de enviar" not in description
+
+
+def test_message_for_it_warns_when_the_permission_was_left_unanswered(
+    client, getname_setup
+):
+    """A silence judged while the browser's local network permission had no
+    answer may be the browser holding the request: the staff is told before
+    they send IT after a firewall. The permission is a step of its own, read
+    on the receipt by its label."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="unreachable_timeout",
+        checks=[
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "timeout"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Permissão de acesso à rede local (navegador)" in description
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" in description
+
+
+def test_message_for_it_warns_about_a_block_with_the_permission_unanswered(
+    client, getname_setup
+):
+    """The getname opens in a tab and the page cannot call it: with the
+    permission unanswered, that is the likely cause - the staff is told before
+    they send IT after policies and extensions."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="blocked_by_browser",
+        checks=[
+            {"id": "manual", "status": "passed", "code": "saw_getname_page"},
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "unreachable"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" in description
+    assert "causa mais provável do bloqueio" in description
+
+
+def test_message_for_it_warns_by_the_permission_state_of_a_page_without_the_step(
+    client, getname_setup
+):
+    """A page build from before the permission step sends no such check: the
+    state the browser reported for the permission the address needs says it
+    was unanswered. Another permission's state says nothing."""
+    odoo = _odoo()
+    checks = [{"id": "reachability", "status": "failed", "code": "timeout"}]
+
+    for permissions, warned in (
+        ({"local-network-access": "prompt"}, True),
+        ({"local-network": "prompt", "loopback-network": "granted"}, True),
+        # the getname has a name: this computer's own permission is not its
+        ({"local-network": "granted", "loopback-network": "prompt"}, False),
+    ):
+        payload = dict(
+            PASSED_RESULT,
+            status="failed",
+            diagnosis="unreachable_timeout",
+            checks=checks,
+            environment=dict(PASSED_RESULT["environment"], permissions=permissions),
+        )
+
+        _post_result(client, _create_link(), payload=payload, odoo=odoo)
+
+        description = _calls(odoo, "helpdesk.ticket", "web_save")[-1].kwargs[
+            "payload"
+        ][1]["description"]
+        assert "Mensagem sugerida para a TI do hospital" in description
+        assert ("Antes de enviar" in description) is warned
+
+
+def test_message_for_it_trusts_a_silence_the_getname_tab_showed_too(
+    client, getname_setup
+):
+    """A tab needs no permission: when the getname opened there was silent as
+    well, the network is the cause whatever the permission says."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="unreachable_timeout",
+        checks=[
+            {"id": "manual", "status": "warning", "code": "saw_timeout"},
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "unreachable"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" not in description
 
 
 def test_ticket_names_the_browser_in_words(client, getname_setup):
