@@ -499,6 +499,163 @@ def test_worklist_lists_open_first_and_latest_closed_first(
         second_admission,
     ]
 
+    # reversed: the open ones still first, then the earliest closed first
+    response = client.post(
+        "/infection-control/admissions",
+        json={
+            "status": [PENDING, REVISED, CLOSED],
+            "admissionNumbers": [admission, second_admission, third_admission],
+            "orderDirection": "asc",
+        },
+        headers=infection_controller_headers,
+    )
+    assert [
+        a["admissionNumber"] for a in response.get_json()["data"]["admissions"]
+    ] == [
+        admission,
+        second_admission,
+        third_admission,
+    ]
+
+
+def _set_global_score(admission_number, score):
+    """Give the prescription-day the record points at a global score, as
+    prescalc keeps it on indicadores (None removes it)"""
+    session.execute(
+        text(
+            "UPDATE demo.prescricao SET indicadores = CAST(:features AS json) "
+            "WHERE fkprescricao = (SELECT fkprescricao_ultima "
+            "FROM demo.ci_atendimento WHERE nratendimento = :admission)"
+        ),
+        {
+            "features": "{}" if score is None else f'{{"globalScore": {score}}}',
+            "admission": admission_number,
+        },
+    )
+    session_commit()
+
+
+def test_worklist_orders_by_global_score(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+    third_admission,
+):
+    """Each admission brings the global score of its latest prescription-day;
+    ordered by it, the highest comes first and one without it last, in the
+    list the limit cuts"""
+    for admission_number in (admission, second_admission, third_admission):
+        _prescribe_today(admission_number)
+    _set_global_score(admission, None)
+    _set_global_score(second_admission, 12)
+    _set_global_score(third_admission, 95)
+
+    def listed(**params):
+        response = client.post(
+            "/infection-control/admissions",
+            json={
+                "status": [PENDING, REVISED],
+                "admissionNumbers": [admission, second_admission, third_admission],
+                **params,
+            },
+            headers=infection_controller_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+        return [
+            (a["admissionNumber"], a["globalScore"])
+            for a in response.get_json()["data"]["admissions"]
+        ]
+
+    assert listed(orderBy="globalScore") == [
+        (third_admission, 95),
+        (second_admission, 12),
+        (admission, None),
+    ]
+    assert listed(orderBy="globalScore", limit=1) == [(third_admission, 95)]
+    # reversed: the lowest first, none still last
+    assert listed(orderBy="globalScore", orderDirection="asc") == [
+        (second_admission, 12),
+        (third_admission, 95),
+        (admission, None),
+    ]
+    # the default order is kept: longest in their status first
+    assert [number for number, _ in listed()] == [
+        admission,
+        second_admission,
+        third_admission,
+    ]
+    assert [number for number, _ in listed(orderDirection="asc")] == [
+        third_admission,
+        second_admission,
+        admission,
+    ]
+
+
+def test_worklist_orders_by_global_score_open_first(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+):
+    """Ordered by global score, the open admissions still come first: a closed
+    record keeps the score of its last day followed, stale. A score kept as
+    "12.0" reads as 12"""
+    for admission_number in (admission, second_admission):
+        _prescribe_today(admission_number)
+    _set_global_score(admission, 40)
+    _set_global_score(second_admission, 95)
+    _close(second_admission, days_ago=20)
+    session.execute(
+        text(
+            "UPDATE demo.prescricao "
+            "SET indicadores = CAST('{\"globalScore\": 12.0}' AS json) "
+            "WHERE fkprescricao = (SELECT fkprescricao_ultima "
+            "FROM demo.ci_atendimento WHERE nratendimento = :admission)"
+        ),
+        {"admission": admission},
+    )
+    session_commit()
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={
+            "status": [PENDING, REVISED, CLOSED],
+            "admissionNumbers": [admission, second_admission],
+            "orderBy": "globalScore",
+        },
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [
+        (a["admissionNumber"], a["globalScore"])
+        for a in response.get_json()["data"]["admissions"]
+    ] == [(admission, 12), (second_admission, 95)]
+
+
+def test_worklist_refuses_an_unknown_order(
+    client, infection_controller_headers, infection_control, admission
+):
+    """Only the orders the worklist offers are taken"""
+    response = client.post(
+        "/infection-control/admissions",
+        json={"status": [PENDING], "orderBy": "name"},
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={"status": [PENDING], "orderDirection": "up"},
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
 
 def test_worklist_asks_for_more_filters_when_too_slow(
     client, infection_controller_headers, infection_control, admission, monkeypatch

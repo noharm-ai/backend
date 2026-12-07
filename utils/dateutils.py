@@ -1,4 +1,24 @@
 from datetime import datetime, date
+from zoneinfo import ZoneInfo
+
+# the app's timezone (app/__init__.py): columns without a time zone hold it
+LOCAL_TZ = ZoneInfo("America/Sao_Paulo")
+
+
+def now_local() -> datetime:
+    """Now, timezone-aware, in the app's timezone (America/Sao_Paulo)"""
+    return datetime.now(tz=LOCAL_TZ)
+
+
+def as_local(value: datetime | None) -> datetime | None:
+    """A datetime read from a column without a time zone (local time) made
+    timezone-aware; an aware one is converted to local time"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=LOCAL_TZ)
+
+    return value.astimezone(LOCAL_TZ)
 
 
 def to_iso(date: datetime):

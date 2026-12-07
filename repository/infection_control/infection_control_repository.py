@@ -6,12 +6,16 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     Integer,
+    Numeric,
     and_,
     case,
     column,
     false,
     func,
+    literal,
     or_,
+    select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -163,6 +167,55 @@ def reopen_admission(
         .execution_options(synchronize_session=False)
     )
     return db.session.execute(stmt).first()
+
+
+def advance_last_prescription(admission_number: int, id_prescription_day: int) -> bool:
+    """Point a followed record at a prescription-day (fkprescricao_ultima) when
+    it is later than the one it points at, in the order
+    get_last_prescription_day_id takes the latest (date, then id). A record
+    held by the rule is skipped, not waited for: the rule sets it anyway.
+    Returns True when it moved"""
+    new_day = (
+        select(Prescription.date)
+        .where(Prescription.id == id_prescription_day)
+        .scalar_subquery()
+    )
+    current_day = (
+        select(Prescription.date)
+        .where(Prescription.id == InfectionControlAdmission.id_last_prescription)
+        .scalar_subquery()
+    )
+    locked = db.session.execute(
+        select(InfectionControlAdmission.admission_number)
+        .where(InfectionControlAdmission.admission_number == admission_number)
+        .where(
+            InfectionControlAdmission.status.in_(
+                [
+                    InfectionControlStatusEnum.PENDING.value,
+                    InfectionControlStatusEnum.REVISED.value,
+                ]
+            )
+        )
+        .where(
+            or_(
+                InfectionControlAdmission.id_last_prescription.is_(None),
+                current_day.is_(None),
+                tuple_(new_day, literal(id_prescription_day, BigInteger))
+                > tuple_(current_day, InfectionControlAdmission.id_last_prescription),
+            )
+        )
+        .with_for_update(skip_locked=True)
+    ).scalar()
+    if locked is None:
+        return False
+
+    db.session.execute(
+        update(InfectionControlAdmission)
+        .where(InfectionControlAdmission.admission_number == admission_number)
+        .values(id_last_prescription=id_prescription_day)
+        .execution_options(synchronize_session=False)
+    )
+    return True
 
 
 def get_last_prescription_day_id(admission_number: int) -> int | None:
@@ -496,6 +549,24 @@ def _criterion_conditions(criterion: AntimicrobialCriterionRequest, now: datetim
     return conditions
 
 
+def _active_course_conditions(now: datetime) -> list:
+    """The conditions of a course still prescribed at `now` that needs review:
+    its end (course_active_until) not reached, or none (an open-ended CPOE
+    order). A course kept before the end was stored has none either, and
+    counts as active until the rule runs on it again; one kept before
+    reviewRequired was stored needs review. The end moves only when the rule
+    runs: a daily renewal prescalc doesn't queue reads as ended from the old
+    expiry until the next full run (accepted, see the infection control doc)"""
+    return [
+        lambda value: or_(
+            value["end"].astext.is_(None),
+            value["end"].astext.cast(DateTime) > now,
+        ),
+        lambda value: func.coalesce(value["reviewRequired"].as_boolean(), True)
+        == True,
+    ]
+
+
 def _filter_features(query, filters: InfectionControlListRequest, now: datetime):
     """Apply the worklist filters kept on the record by the rule (indicadores),
     so the worklist doesn't join the prescriptions of every admission.
@@ -531,6 +602,9 @@ def _filter_features(query, filters: InfectionControlListRequest, now: datetime)
             InfectionControlAdmission.features["nonConforming"].as_boolean() == True
         )
 
+    if filters.activeCourse:
+        query = query.filter(_running_course(_active_course_conditions(now=now)))
+
     # a record running only antimicrobials exempt from review is hidden unless
     # asked for (or asked by number); one the rule never ran on has no flag
     # and is shown
@@ -554,6 +628,7 @@ def _asks_open_only(filters: InfectionControlListRequest, now: datetime) -> bool
         filters.pendingTypes
         or filters.awareLevels
         or filters.nonConforming
+        or filters.activeCourse
         or any(
             _criterion_conditions(criterion=criterion, now=now)
             for criterion in filters.antimicrobials
@@ -614,9 +689,20 @@ def list_admissions(
     now: datetime,
 ):
     """Followed admissions with the given statuses matching the worklist
-    filters, with the bed and department of their latest prescription-day.
-    The open ones first, longest in their status first, then the closed ones,
-    latest closed first"""
+    filters, with the bed, department and global score of their latest
+    prescription-day. The open ones first, longest in their status first, then
+    the closed ones, latest closed first; with filters.orderBy "globalScore",
+    the open ones still first (a closed record's score is of its last day
+    followed, stale), each group the highest global score first (none last),
+    then in that order.
+    filters.orderDirection "asc" reverses the key of the order chosen: the
+    lowest score first (none still last), or the open ones shortest in their
+    status first and the closed ones earliest closed first"""
+    # through numeric, so a score kept as "12.0" reads as 12 instead of failing
+    # the whole list
+    global_score = (
+        Prescription.features["globalScore"].astext.cast(Numeric).cast(Integer)
+    )
     query = (
         _worklist_query(
             entities=[
@@ -624,6 +710,7 @@ def list_admissions(
                 Patient,
                 Prescription.bed.label("bed"),
                 Department.name.label("department"),
+                global_score.label("global_score"),
             ],
             statuses=statuses,
             filters=filters,
@@ -645,17 +732,30 @@ def list_admissions(
     is_closed = (
         InfectionControlAdmission.status == InfectionControlStatusEnum.CLOSED.value
     )
-    return (
-        query.order_by(
+    reverse = filters.orderDirection == "asc"
+    status_order = [
+        # the open ones first, longest in their status first
+        is_closed,
+        case((is_closed, None), else_=InfectionControlAdmission.status_date),
+        # then the closed ones, latest closed first
+        InfectionControlAdmission.status_date.desc(),
+    ]
+    if filters.orderBy == "globalScore":
+        score = global_score.asc() if reverse else global_score.desc()
+        order = [is_closed, score.nulls_last(), *status_order[1:]]
+    elif reverse:
+        order = [
             is_closed,
-            case((is_closed, None), else_=InfectionControlAdmission.status_date),
-            InfectionControlAdmission.status_date.desc(),
-            InfectionControlAdmission.admission_number,
-        )
-        .limit(filters.limit)
-        .offset(filters.offset)
-        .all()
-    )
+            case((is_closed, None), else_=InfectionControlAdmission.status_date)
+            .desc()
+            .nulls_last(),
+            InfectionControlAdmission.status_date,
+        ]
+    else:
+        order = status_order
+    order.append(InfectionControlAdmission.admission_number)
+
+    return query.order_by(*order).limit(filters.limit).offset(filters.offset).all()
 
 
 def count_admissions(

@@ -11,14 +11,28 @@ from jwt.exceptions import PyJWTError
 from pydantic import ValidationError as PydanticValidationError
 
 from config import Config
+from decorators.rate_limit_decorator import too_many_requests
 from exception.authorization_error import AuthorizationError
+from exception.rate_limit_error import RateLimitError
 from exception.validation_error import ValidationError
-from models.enums import NoHarmENV
+from models.enums import NoHarmENV, RateLimitBudgetEnum
 from models.main import User, db, dbSession
+from services import rate_limit_service
 from utils import logger, post_commit, status
 
 
-def api_endpoint(download_headers=None, is_admin=False):
+def api_endpoint(
+    download_headers=None,
+    is_admin=False,
+    rate_limit: RateLimitBudgetEnum = RateLimitBudgetEnum.DEFAULT,
+):
+    """Authenticated endpoint: JWT, per-user rate limit, schema, transaction
+    and the response envelope.
+
+    ``rate_limit`` names the budget the route counts against (see
+    docs/agents/rate-limit.md); a route that names none uses the default one.
+    """
+
     def wrapper(f):
         @wraps(f)
         def decorator_f(*args, **kwargs):
@@ -45,6 +59,10 @@ def api_endpoint(download_headers=None, is_admin=False):
                         }
                     )
                 )
+
+                # before the schema is set and any query runs: a request over
+                # the limit costs one redis round trip and no database work
+                rate_limit_service.check(user_id=user_context.id, budget=rate_limit)
 
                 if "user_context" in inspect.signature(f).parameters:
                     kwargs["user_context"] = user_context
@@ -124,6 +142,13 @@ def api_endpoint(download_headers=None, is_admin=False):
                     "message": "Usuário não autorizado neste recurso",
                     "code": "error.authorizationError",
                 }, status.HTTP_401_UNAUTHORIZED
+
+            except RateLimitError as e:
+                db.session.rollback()
+                db.session.close()
+                db.session.remove()
+
+                return too_many_requests(error=e, user=user_context)
 
             except ValidationError as e:
                 db.session.rollback()

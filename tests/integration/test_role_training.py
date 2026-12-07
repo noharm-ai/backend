@@ -61,8 +61,8 @@ def test_training_role_is_special():
 
 
 def test_training_can_list_prescriptions(client, training_headers):
-    """GET /prescriptions — TRAINING reads the prescription list"""
-    response = client.get("/prescriptions", headers=training_headers)
+    """POST /prescriptions — TRAINING reads the prescription list"""
+    response = client.post("/prescriptions", json={}, headers=training_headers)
 
     assert response.status_code == 200
 

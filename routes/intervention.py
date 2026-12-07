@@ -3,6 +3,7 @@ from flask import Blueprint, request
 from services.admin import admin_intervention_reason_service
 from services import intervention_service, intervention_outcome_service
 from decorators.api_endpoint_decorator import api_endpoint
+from models.enums import RateLimitBudgetEnum
 
 app_itrv = Blueprint("app_itrv", __name__)
 
@@ -84,7 +85,7 @@ def search_interventions():
 
 
 @app_itrv.route("/intervention/outcome-data", methods=["GET"])
-@api_endpoint()
+@api_endpoint(rate_limit=RateLimitBudgetEnum.BULK)
 def outcome_data():
     return intervention_outcome_service.get_outcome_data(
         id_intervention=request.args.get("idIntervention", None),
@@ -93,7 +94,7 @@ def outcome_data():
 
 
 @app_itrv.route("/intervention/set-outcome", methods=["POST"])
-@api_endpoint()
+@api_endpoint(rate_limit=RateLimitBudgetEnum.BULK)
 def set_outcome():
     data = request.get_json()
 

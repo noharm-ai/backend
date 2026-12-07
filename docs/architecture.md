@@ -47,6 +47,7 @@ flowchart TD
 | Layer | Directory | Responsibility | Must not |
 |---|---|---|---|
 | Routes | `routes/` | Parse HTTP input, build the Pydantic request model, call one service function | Contain business rules or touch the database |
+| Public routes | `routes/public/` | The same, for a page opened without login: `@public_endpoint`, prefix `/public/` (see CLAUDE.md, Permission System) | Live anywhere else, or use `@api_endpoint` |
 | Services | `services/` | Business logic, permission checks, orchestration, transactions | Build raw HTTP responses |
 | Repository | `repository/` | SQLAlchemy queries and persistence | Make authorization decisions |
 | Models | `models/` | ORM entities, enums, Pydantic request schemas | Contain business logic |
