@@ -779,16 +779,23 @@ def plan_rule(
 
 def course_active_until(course: Course) -> str | None:
     """Until when a running course is still prescribed (its last order ends or
-    was suspended), None while it holds an open-ended CPOE order not
-    suspended: it runs until someone suspends it (build_item ends it at the
-    time of the run, which would read as ended right after). After that the
-    course is only kept for the gap tolerance (is_ongoing). Kept as a time,
-    not as a flag, so the worklist compares it with the time of the search:
-    the rule runs only a few times a day"""
-    if any(item.planned_end is None and not item.suspended for item in course.items):
-        return None
+    was suspended), None while it holds an open-ended CPOE order with no
+    suspension: it runs until someone suspends it (build_item ends it at the
+    time of the run, which would read as ended right after). An open-ended
+    order suspended ahead runs until its suspension. After that the course is
+    only kept for the gap tolerance (is_ongoing). Kept as a time, not as a
+    flag, so the worklist compares it with the time of the search: the rule
+    runs only a few times a day"""
+    ends = []
+    for item in course.items:
+        if item.planned_end is None and not item.suspended:
+            if item.suspended_date is None:
+                return None
+            ends.append(max(item.suspended_date, item.start))
+        else:
+            ends.append(item.end)
 
-    return dateutils.to_iso(course.end)
+    return dateutils.to_iso(max(ends))
 
 
 def admission_features(

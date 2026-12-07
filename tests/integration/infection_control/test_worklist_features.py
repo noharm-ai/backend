@@ -338,6 +338,7 @@ def no_review_exceptions():
     """No review exceptions before and after the test"""
 
     def delete():
+        """Delete the list and the version it replaced"""
         session.execute(
             text("DELETE FROM demo.memoria WHERE tipo IN :kinds").bindparams(
                 kinds=REVIEW_EXCEPTIONS
@@ -373,6 +374,7 @@ def test_worklist_filters_by_active_course(
     _prescribe_ended(admission)
 
     def listed(**filters):
+        """The admission when the worklist lists it with these filters"""
         return _listed(client, infection_controller_headers, admission, **filters)
 
     assert listed() == [admission]

@@ -84,6 +84,9 @@ class TimelineItem:
     # the observation written on the prescribed item (complemento)
     notes: str | None = None
     id_substance: int | None = None
+    # the suspension as prescribed, also when it is still ahead of the run (an
+    # open-ended CPOE order suspended ahead is not `suspended` yet)
+    suspended_date: datetime | None = None
 
 
 @dataclass
@@ -147,6 +150,7 @@ def build_item(row, now: datetime) -> TimelineItem:
         default_measure_unit_nh=row.default_measure_unit_nh,
         notes=row.notes,
         id_substance=row.id_substance,
+        suspended_date=row.suspended_date,
     )
 
 

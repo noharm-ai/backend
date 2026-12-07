@@ -609,6 +609,17 @@ class TestAdmissionFeatures:
 
         assert [f["end"] for f in features] == [None, None]
 
+    def test_cpoe_order_suspended_ahead_ends_at_the_suspension(self):
+        """An open-ended CPOE order suspended ahead of the run is not suspended
+        yet, but is prescribed only until its suspension"""
+        suspended_at = NOW + timedelta(hours=3)
+        (course,) = _courses(
+            _row(date=NOW - timedelta(days=4), cpoe=True, suspended_date=suspended_at)
+        )
+        assert not course.last_item.suspended
+
+        assert rule.course_active_until(course) == suspended_at.isoformat()
+
     def test_suspended_cpoe_order_ends_at_the_suspension(self):
         """A suspended CPOE order is no longer open-ended"""
         suspended_at = NOW - timedelta(hours=1)
