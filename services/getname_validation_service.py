@@ -48,6 +48,7 @@ TICKET_BUDGET_SECONDS = 12
 TICKET_CALL_TIMEOUT = 8
 # What the app receives before the getname of a schema is configured (the
 # default of auth_service is http://localhost/{idPatient}): localhost, no port.
+# Admin's validation_unavailable mirrors this check (no link for a placeholder).
 _PLACEHOLDER_HOST = "localhost"
 _ID_FLAG = "{idPatient}"
 # ODOO ticket type "Validação" (support_service.TICKET_TYPE_LABELS)
@@ -293,6 +294,8 @@ def _test_plan(schema: str) -> dict:
         "customHeaders": False,
     }
 
+    # Admin's validation_unavailable mirrors the `backend` and `unconfigured`
+    # branches below and generates no link for them: change both together.
     # the names come through the NoHarm backend: nothing for a browser to reach
     if plan["getnameType"] == "proxy" or name_memory.get("proxy"):
         plan["mode"] = "backend"
