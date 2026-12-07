@@ -124,6 +124,11 @@ class InfectionControlListRequest(BaseModel):
     # first) or "globalScore" (the highest global score of the latest
     # prescription-day first, none last, then as "status")
     orderBy: Literal["status", "globalScore"] = "status"
+    # "desc" the order above; "asc" reverses its key: the lowest global score
+    # first (none still last), or the open ones shortest in their status
+    # first, then the closed ones earliest closed first (the open ones always
+    # before the closed ones)
+    orderDirection: Literal["desc", "asc"] = "desc"
     limit: int = Field(default=100, ge=1, le=500)
     offset: int = Field(default=0, ge=0)
 

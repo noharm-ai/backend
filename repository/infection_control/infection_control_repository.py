@@ -691,7 +691,10 @@ def list_admissions(
     filters, with the bed, department and global score of their latest
     prescription-day. The open ones first, longest in their status first, then
     the closed ones, latest closed first; with filters.orderBy "globalScore",
-    the highest global score first (none last), then in that order"""
+    the highest global score first (none last), then in that order.
+    filters.orderDirection "asc" reverses the key of the order chosen: the
+    lowest score first (none still last), or the open ones shortest in their
+    status first and the closed ones earliest closed first"""
     global_score = Prescription.features["globalScore"].astext.cast(Integer)
     query = (
         _worklist_query(
@@ -722,14 +725,28 @@ def list_admissions(
     is_closed = (
         InfectionControlAdmission.status == InfectionControlStatusEnum.CLOSED.value
     )
-    order = [
+    reverse = filters.orderDirection == "asc"
+    status_order = [
+        # the open ones first, longest in their status first
         is_closed,
         case((is_closed, None), else_=InfectionControlAdmission.status_date),
+        # then the closed ones, latest closed first
         InfectionControlAdmission.status_date.desc(),
-        InfectionControlAdmission.admission_number,
     ]
     if filters.orderBy == "globalScore":
-        order.insert(0, global_score.desc().nulls_last())
+        score = global_score.asc() if reverse else global_score.desc()
+        order = [score.nulls_last(), *status_order]
+    elif reverse:
+        order = [
+            is_closed,
+            case((is_closed, None), else_=InfectionControlAdmission.status_date)
+            .desc()
+            .nulls_last(),
+            InfectionControlAdmission.status_date,
+        ]
+    else:
+        order = status_order
+    order.append(InfectionControlAdmission.admission_number)
 
     return query.order_by(*order).limit(filters.limit).offset(filters.offset).all()
 

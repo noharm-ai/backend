@@ -499,6 +499,24 @@ def test_worklist_lists_open_first_and_latest_closed_first(
         second_admission,
     ]
 
+    # reversed: the open ones still first, then the earliest closed first
+    response = client.post(
+        "/infection-control/admissions",
+        json={
+            "status": [PENDING, REVISED, CLOSED],
+            "admissionNumbers": [admission, second_admission, third_admission],
+            "orderDirection": "asc",
+        },
+        headers=infection_controller_headers,
+    )
+    assert [
+        a["admissionNumber"] for a in response.get_json()["data"]["admissions"]
+    ] == [
+        admission,
+        second_admission,
+        third_admission,
+    ]
+
 
 def _set_global_score(admission_number, score):
     """Give the prescription-day the record points at a global score, as
@@ -556,11 +574,22 @@ def test_worklist_orders_by_global_score(
         (admission, None),
     ]
     assert listed(orderBy="globalScore", limit=1) == [(third_admission, 95)]
+    # reversed: the lowest first, none still last
+    assert listed(orderBy="globalScore", orderDirection="asc") == [
+        (second_admission, 12),
+        (third_admission, 95),
+        (admission, None),
+    ]
     # the default order is kept: longest in their status first
     assert [number for number, _ in listed()] == [
         admission,
         second_admission,
         third_admission,
+    ]
+    assert [number for number, _ in listed(orderDirection="asc")] == [
+        third_admission,
+        second_admission,
+        admission,
     ]
 
 
@@ -571,6 +600,14 @@ def test_worklist_refuses_an_unknown_order(
     response = client.post(
         "/infection-control/admissions",
         json={"status": [PENDING], "orderBy": "name"},
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={"status": [PENDING], "orderDirection": "up"},
         headers=infection_controller_headers,
     )
 
