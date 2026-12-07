@@ -49,8 +49,16 @@ def proxy_multiple():
     user = User.find(get_jwt_identity())
     dbSession.setSchema(user.schema)
 
-    data = request.get_json()
-    ids_list = data.get("patients", [])
+    # a body that is not a JSON object, or patients that is not a list, is a
+    # 400: it used to raise outside the try below and answer a 500
+    data = request.get_json(silent=True)
+    ids_list = data.get("patients", []) if isinstance(data, dict) else None
+
+    if not isinstance(ids_list, list):
+        return {
+            "status": "error",
+            "message": "Lista de pacientes inválida",
+        }, status.HTTP_400_BAD_REQUEST
 
     if len(ids_list) > name_service.MAX_MULTIPLE_IDS:
         return {

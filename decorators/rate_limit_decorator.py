@@ -66,8 +66,11 @@ def rate_limited(budget: RateLimitBudgetEnum):
     """
 
     def wrapper(f):
+        """Wrap the route ``f`` with the count of its budget."""
+
         @wraps(f)
         def decorator_f(*args, **kwargs):
+            """Count the request, then run the route or answer 429."""
             user = User.find(get_jwt_identity())
 
             try:
