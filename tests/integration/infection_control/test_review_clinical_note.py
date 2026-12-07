@@ -53,10 +53,13 @@ def test_review_writes_clinical_note(
     prescription-day, even without MULTI_CLINICAL_NOTES"""
     _prescribe_today(admission)
     record_day = _last_prescription_day(admission)
-    # a later prescription-day the job has not reached: the note stays on the
-    # record's, with the review
+    # a later prescription-day the record doesn't point at: the note stays on
+    # the record's, with the review
     _prescalc(_prescribe(admission, _day(1), _day(2)))
     assert _last_prescription_day(admission) != record_day
+    # the record still on the earlier day, as after a later one without
+    # antimicrobials, which prescalc leaves to the rule
+    _set("ci_atendimento", admission, fkprescricao_ultima=record_day)
 
     response = _review(
         client,

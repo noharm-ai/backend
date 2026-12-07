@@ -954,6 +954,28 @@ def test_multiple_names_reject_lists_over_the_cap(
     get_multiple.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"json": None},
+        {"json": [1, 2]},
+        {"json": {"patients": 5}},
+        {"json": {"patients": "1,2"}},
+        {"data": "not json", "content_type": "text/plain"},
+    ],
+    ids=["null", "list body", "number", "string", "not json"],
+)
+def test_multiple_names_reject_a_malformed_body(client, analyst_headers, kwargs):
+    """A body that is not an object with a list of patients is a 400, never a
+    500, and reaches no name service."""
+    with patch.object(name_service, "get_multiple_patient_names") as get_multiple:
+        response = client.post("/names", headers=analyst_headers, **kwargs)
+
+    assert response.status_code == 400
+    assert response.get_json()["status"] == "error"
+    get_multiple.assert_not_called()
+
+
 # --------------------------------------------------------------------------
 # unexpected failures never escape as a 500 HTML page
 # --------------------------------------------------------------------------

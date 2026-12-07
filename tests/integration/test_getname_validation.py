@@ -1,5 +1,7 @@
 """Integration tests for the public getname validation page endpoints
-(``/public/getname-validation/<token>``, docs/agents/getname-validation.md).
+(``POST /public/getname-validation/plan``, ``/auth-token`` and ``/result``,
+token in the JSON body,
+docs/agents/getname-validation.md).
 
 The link is a row the admin project writes in ``public.schema_config_audit``:
 the ``_create_link`` helper writes it the same way. The helpdesk is the only
@@ -240,10 +242,16 @@ def _post_result(
         getname_validation_service.odoo_client, "get_client", return_value=odoo
     ):
         return client.post(
-            f"/public/getname-validation/{token}/result",
-            json=PASSED_RESULT if payload is None else payload,
+            "/public/getname-validation/result",
+            # the token goes in the body, beside the receipt
+            json=_with_token(token, PASSED_RESULT if payload is None else payload),
             environ_base={"REMOTE_ADDR": remote_addr},
         )
+
+
+def _with_token(token: str, payload):
+    """A result body: the receipt and, beside it, the link token"""
+    return dict(payload, token=token) if isinstance(payload, dict) else payload
 
 
 # --- the link ---------------------------------------------------------------
@@ -253,7 +261,7 @@ def test_link_needs_no_authentication(client, getname_setup):
     """The whole point: no headers at all, and it says what to test."""
     token = _create_link()
 
-    response = client.get(f"/public/getname-validation/{token}")
+    response = client.post("/public/getname-validation/plan", json={"token": token})
 
     assert response.status_code == 200
     data = response.get_json()["data"]
@@ -286,7 +294,7 @@ def test_link_needs_no_authentication(client, getname_setup):
 )
 def test_unknown_or_malformed_token_is_not_valid(client, getname_setup, token):
     """One answer for junk and for a well formed token that opens nothing."""
-    response = client.get(f"/public/getname-validation/{token}")
+    response = client.post("/public/getname-validation/plan", json={"token": token})
 
     assert response.status_code == 200
     assert response.get_json()["data"] == {"valid": False, "reason": None}
@@ -296,7 +304,9 @@ def test_wrong_secret_is_not_valid(client, getname_setup):
     """The id alone opens nothing: it is a sequence anyone can count."""
     id_link = _create_link().split("-")[0]
 
-    data = client.get(f"/public/getname-validation/{id_link}-{'f' * 48}").get_json()
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": f"{id_link}-{'f' * 48}"}
+    ).get_json()
 
     assert data["data"] == {"valid": False, "reason": None}
 
@@ -314,7 +324,9 @@ def test_other_audit_rows_are_not_links(client, getname_setup):
     ).scalar()
     session_commit()
 
-    data = client.get(f"/public/getname-validation/{id_result}-{LINK_SECRET}")
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": f"{id_result}-{LINK_SECRET}"}
+    )
 
     assert data.get_json()["data"]["valid"] is False
 
@@ -323,7 +335,9 @@ def test_expired_link_says_so(client, getname_setup):
     """Who holds the right secret learns the link expired, to ask for another."""
     token = _create_link(expires_in=timedelta(minutes=-1))
 
-    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": token}
+    ).get_json()["data"]
 
     assert data == {"valid": False, "reason": "expired"}
 
@@ -339,7 +353,9 @@ def test_getname_behind_a_path_prefix(client, getname_setup):
     )
     token = _create_link()
 
-    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": token}
+    ).get_json()["data"]
 
     assert data["baseUrl"] == "https://gw.example.org/getname/"
 
@@ -352,7 +368,7 @@ def test_auth_getname_asks_for_a_token(client, getname_setup):
     )
     token = _create_link()
 
-    response = client.get(f"/public/getname-validation/{token}")
+    response = client.post("/public/getname-validation/plan", json={"token": token})
 
     data = response.get_json()["data"]
     assert data["getnameType"] == "auth"
@@ -368,7 +384,9 @@ def test_proxied_getname_has_nothing_for_the_browser(
     _set_getname(config={"type": getname_type}, memory={"value": NAME_URL})
     token = _create_link()
 
-    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": token}
+    ).get_json()["data"]
 
     assert data["mode"] == "backend"
     assert data["getnameType"] == "proxy"
@@ -393,7 +411,9 @@ def test_getname_without_url_is_unconfigured(client, getname_setup, memory):
     _set_getname(config=None, memory=memory)
     token = _create_link()
 
-    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": token}
+    ).get_json()["data"]
 
     assert data["valid"] is True
     assert data["mode"] == "unconfigured"
@@ -408,7 +428,7 @@ def test_custom_headers_are_never_handed_out(client, getname_setup):
     )
     token = _create_link()
 
-    response = client.get(f"/public/getname-validation/{token}")
+    response = client.post("/public/getname-validation/plan", json={"token": token})
 
     assert response.get_json()["data"]["lookup"] == "skip"
     # the page is told they exist (it cannot judge the authentication without
@@ -434,7 +454,7 @@ def test_credentials_in_the_urls_are_never_handed_out(client, getname_setup, mem
     _set_getname(config={"type": "default"}, memory=memory)
     token = _create_link()
 
-    response = client.get(f"/public/getname-validation/{token}")
+    response = client.post("/public/getname-validation/plan", json={"token": token})
 
     data = response.get_json()["data"]
     assert data["baseUrl"] == "https://getname.example.org/"
@@ -454,7 +474,9 @@ def test_only_the_batch_url_is_enough_for_a_lookup(client, getname_setup):
     )
     token = _create_link()
 
-    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+    data = client.post(
+        "/public/getname-validation/plan", json={"token": token}
+    ).get_json()["data"]
 
     assert data["nameUrl"] is None
     assert data["multipleNameUrl"] == MULTIPLE_URL
@@ -472,7 +494,9 @@ def test_auth_token_is_accepted_by_the_getname(client, getname_setup):
     )
     token = _create_link()
 
-    response = client.post(f"/public/getname-validation/{token}/auth-token")
+    response = client.post(
+        "/public/getname-validation/auth-token", json={"token": token}
+    )
 
     assert response.status_code == 200
     payload = jwt.decode(
@@ -489,7 +513,9 @@ def test_auth_token_only_for_a_getname_that_uses_one(client, getname_setup):
     """Type default: there is no token to give."""
     token = _create_link()
 
-    response = client.post(f"/public/getname-validation/{token}/auth-token")
+    response = client.post(
+        "/public/getname-validation/auth-token", json={"token": token}
+    )
 
     assert response.status_code == 400
 
@@ -503,7 +529,9 @@ def test_auth_token_needs_a_valid_link(client, getname_setup):
     token = _create_link(expires_in=timedelta(minutes=-1))
 
     for candidate in (token, "1-" + "f" * 48, "junk"):
-        response = client.post(f"/public/getname-validation/{candidate}/auth-token")
+        response = client.post(
+            "/public/getname-validation/auth-token", json={"token": candidate}
+        )
 
         assert response.status_code == 401
 
@@ -716,7 +744,7 @@ def test_audit_table_is_only_inserted_into_never_updated_or_locked(
         statements.append(" ".join(statement.split()).lower())
 
     token = _create_link()
-    client.get(f"/public/getname-validation/{token}")
+    client.post("/public/getname-validation/plan", json={"token": token})
     with mobile_app.app_context():
         engine = db.engine
     event.listen(engine, "before_cursor_execute", record)
@@ -815,6 +843,10 @@ def test_what_the_person_saw_names_the_cause_on_the_ticket(client, getname_setup
     assert "O navegador não aceita o certificado https do getname" in description
     assert "O que apareceu ao abrir o getname em uma aba" in description
     assert "Aviso de segurança (certificado)" in description
+    # the page shows the person no step: what each one found is read here, in
+    # words, with the code admin lists the result by
+    assert "Sem conexão com o getname (unreachable)" in description
+    assert "Aviso de segurança (certificado) (saw_security_warning)" in description
     assert _results()[0]["extra"]["checks"][0]["code"] == "saw_security_warning"
 
 
@@ -839,6 +871,125 @@ def test_ticket_carries_the_message_for_the_hospital_it(client, getname_setup):
     assert "Servidor do getname: getname.example.org, porta 443 (https)" in description
     assert f"Site que faz as chamadas: {APP_ORIGIN}" in description
     assert "liberar o acesso da rede dos computadores" in description
+    # the permission was not in doubt in this run: nothing to check before sending
+    assert "Antes de enviar" not in description
+
+
+def test_message_for_it_warns_when_the_permission_was_left_unanswered(
+    client, getname_setup
+):
+    """A silence judged while the browser's local network permission had no
+    answer may be the browser holding the request: the staff is told before
+    they send IT after a firewall. The permission is a step of its own, read
+    on the receipt by its label."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="unreachable_timeout",
+        checks=[
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "timeout"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Permissão de acesso à rede local (navegador)" in description
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" in description
+
+
+def test_message_for_it_warns_about_a_block_with_the_permission_unanswered(
+    client, getname_setup
+):
+    """The getname opens in a tab and the page cannot call it: with the
+    permission unanswered, that is the likely cause - the staff is told before
+    they send IT after policies and extensions."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="blocked_by_browser",
+        checks=[
+            {"id": "manual", "status": "passed", "code": "saw_getname_page"},
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "unreachable"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" in description
+    assert "causa mais provável do bloqueio" in description
+
+
+def test_message_for_it_warns_by_the_permission_state_of_a_page_without_the_step(
+    client, getname_setup
+):
+    """A page build from before the permission step sends no such check: the
+    state the browser reported for the permission the address needs says it
+    was unanswered. Another permission's state says nothing."""
+    odoo = _odoo()
+    checks = [{"id": "reachability", "status": "failed", "code": "timeout"}]
+
+    for permissions, warned in (
+        ({"local-network-access": "prompt"}, True),
+        ({"local-network": "prompt", "loopback-network": "granted"}, True),
+        # the getname has a name: this computer's own permission is not its
+        ({"local-network": "granted", "loopback-network": "prompt"}, False),
+    ):
+        payload = dict(
+            PASSED_RESULT,
+            status="failed",
+            diagnosis="unreachable_timeout",
+            checks=checks,
+            environment=dict(PASSED_RESULT["environment"], permissions=permissions),
+        )
+
+        _post_result(client, _create_link(), payload=payload, odoo=odoo)
+
+        description = _calls(odoo, "helpdesk.ticket", "web_save")[-1].kwargs[
+            "payload"
+        ][1]["description"]
+        assert "Mensagem sugerida para a TI do hospital" in description
+        assert ("Antes de enviar" in description) is warned
+
+
+def test_message_for_it_trusts_a_silence_the_getname_tab_showed_too(
+    client, getname_setup
+):
+    """A tab needs no permission: when the getname opened there was silent as
+    well, the network is the cause whatever the permission says."""
+    token = _create_link()
+    odoo = _odoo()
+    payload = dict(
+        PASSED_RESULT,
+        status="failed",
+        diagnosis="unreachable_timeout",
+        checks=[
+            {"id": "manual", "status": "warning", "code": "saw_timeout"},
+            {"id": "permission", "status": "warning", "code": "permission_pending"},
+            {"id": "reachability", "status": "failed", "code": "unreachable"},
+        ],
+    )
+
+    _post_result(client, token, payload=payload, odoo=odoo)
+
+    description = _calls(odoo, "helpdesk.ticket", "web_save")[0].kwargs["payload"][1][
+        "description"
+    ]
+    assert "Mensagem sugerida para a TI do hospital" in description
+    assert "Antes de enviar" not in description
 
 
 def test_ticket_names_the_browser_in_words(client, getname_setup):
@@ -904,8 +1055,8 @@ def test_spoofed_forwarded_header_is_not_the_address(client, getname_setup):
         getname_validation_service.odoo_client, "get_client", return_value=odoo
     ):
         client.post(
-            f"/public/getname-validation/{token}/result",
-            json=PASSED_RESULT,
+            "/public/getname-validation/result",
+            json=_with_token(token, PASSED_RESULT),
             environ_base={"REMOTE_ADDR": CLIENT_IP},
             headers={"X-Forwarded-For": "198.51.100.99"},
         )
@@ -1045,7 +1196,10 @@ def test_helpdesk_calls_have_a_short_timeout_of_their_own(client, getname_setup)
     with patch.object(
         getname_validation_service.odoo_client, "get_client", return_value=_odoo()
     ) as get_client:
-        client.post(f"/public/getname-validation/{token}/result", json=PASSED_RESULT)
+        client.post(
+            "/public/getname-validation/result",
+            json=_with_token(token, PASSED_RESULT),
+        )
 
     assert get_client.call_args.kwargs["timeout"] == (
         getname_validation_service.TICKET_CALL_TIMEOUT
@@ -1270,10 +1424,35 @@ def test_link_is_spent_after_the_run_limit(client, getname_setup):
         assert _post_result(client, token, odoo=None).status_code == 200
         assert _post_result(client, token, odoo=None).status_code == 401
 
-        data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+        data = client.post(
+            "/public/getname-validation/plan", json={"token": token}
+        ).get_json()["data"]
         assert data == {"valid": False, "reason": "exhausted"}
 
-        auth = client.post(f"/public/getname-validation/{token}/auth-token")
+        auth = client.post(
+            "/public/getname-validation/auth-token", json={"token": token}
+        )
         assert auth.status_code == 401
 
     assert len(_results()) == 2
+
+
+# --- the token in the path (deprecated) ---------------------------------------
+
+
+def test_deprecated_routes_with_the_token_in_the_path_still_answer(
+    client, getname_setup
+):
+    """Served until the frontend that calls them is replaced in production"""
+    _set_getname(
+        config={"type": "auth", "secret": GETNAME_SECRET},
+        memory={"value": NAME_URL},
+    )
+    token = _create_link()
+
+    data = client.get(f"/public/getname-validation/{token}").get_json()["data"]
+    auth = client.post(f"/public/getname-validation/{token}/auth-token")
+
+    assert data["valid"] is True
+    assert auth.status_code == 200
+    assert auth.get_json()["data"]["token"]

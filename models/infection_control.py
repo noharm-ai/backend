@@ -30,6 +30,11 @@ class InfectionControlAdmission(db.Model):
     summary = deferred(
         db.Column("resumo_acompanhamento", postgresql.JSONB, nullable=True)
     )
+    # when the rule next needs to run with no new data (a course ending, an
+    # evaluation expiring, a scheduled review date), None when nothing is
+    # due: the scheduled job runs the admissions that are due
+    # (infection_control_status_service.next_due_at)
+    next_due_at = db.Column("dt_proximo_recalculo", db.DateTime, nullable=True)
 
     updated_at = db.Column("updated_at", db.DateTime, nullable=True)
     updated_by = db.Column("updated_by", db.Integer, nullable=True)

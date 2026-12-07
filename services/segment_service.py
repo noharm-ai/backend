@@ -12,7 +12,19 @@ from decorators.has_permission_decorator import has_permission, Permission
 
 @has_permission(Permission.READ_BASIC_FEATURES)
 def get_segments():
-    """list all segments"""
+    """List the active segments (inactive ones are hidden from the app)"""
+    return (
+        db.session.query(Segment)
+        .filter(Segment.is_active())
+        .order_by(asc(Segment.description))
+        .all()
+    )
+
+
+@has_permission(Permission.READ_BASIC_FEATURES)
+def get_all_segments():
+    """List every segment, inactive ones included: for lookups that must resolve
+    any id an existing record may hold (protocols)"""
     return db.session.query(Segment).order_by(asc(Segment.description)).all()
 
 
@@ -76,13 +88,18 @@ def get_ignored_segments(is_cpoe_flag: bool):
     )
 
     if ignore_non_cpoe_segments:
-        # ignore non cpoe segments
-        ignore_segments = []
-        segments = get_segments()
-        for s in segments:
-            if not s.cpoe:
-                ignore_segments.append(s.id)
-
-        return ignore_segments
+        return _non_cpoe_segment_ids()
 
     return None
+
+
+def _non_cpoe_segment_ids() -> list[int]:
+    """Ids of every non-CPOE segment, inactive ones included: a deactivated legacy
+    segment still has items in the admission that must be left out"""
+    rows = (
+        db.session.query(Segment.id)
+        .filter(Segment.cpoe.is_(False))
+        .order_by(asc(Segment.description))
+        .all()
+    )
+    return [r.id for r in rows]

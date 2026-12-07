@@ -617,6 +617,42 @@ class TestAdmissionFeatures:
 
         assert "evaluatedPosology" not in features
 
+    def test_course_watching_its_expiry_keeps_it(self):
+        """A course whose evaluation watches its expiry keeps when it expires,
+        for prescalc to compare"""
+        course = _running()
+        evaluation = _evaluation(
+            1, id_drug=1, course_start=course.start, triggers=EXPIRED_TRIGGER
+        )
+        evaluation.conforming = True
+
+        (features,) = rule.admission_features(
+            ongoing=[course], evaluations=[evaluation]
+        )["courses"]
+
+        assert features["validUntil"] == evaluation.valid_until.isoformat()
+
+    @pytest.mark.parametrize(
+        "triggers, expired_pending_drugs",
+        [(POSOLOGY_TRIGGER, set()), (EXPIRED_TRIGGER, {1})],
+    )
+    def test_course_not_watching_its_expiry_keeps_none(
+        self, triggers, expired_pending_drugs
+    ):
+        """No expiry is kept when the evaluation doesn't watch it, nor while an
+        expired reason of the drug is open"""
+        course = _running()
+        evaluation = _evaluation(1, id_drug=1, course_start=course.start, triggers=triggers)
+        evaluation.conforming = True
+
+        (features,) = rule.admission_features(
+            ongoing=[course],
+            evaluations=[evaluation],
+            expired_pending_drugs=expired_pending_drugs,
+        )["courses"]
+
+        assert "validUntil" not in features
+
 
 def _antimicrobial(id_drug=1, **posology):
     """An antimicrobial item prescalc processed"""
@@ -641,6 +677,23 @@ class TestPrescalcNeedsRule:
         features = {"courses": [{"idDrug": 1}]}
 
         assert not rule.prescalc_needs_rule(features, [_antimicrobial(dose=4.0)])
+
+    @pytest.mark.parametrize(
+        "valid_until, needs",
+        [
+            (NOW - timedelta(hours=1), True),
+            (NOW, True),
+            (NOW + timedelta(hours=1), False),
+        ],
+    )
+    def test_expired_evaluation(self, valid_until, needs):
+        """A course whose evaluation watches its expiry needs the rule once it
+        expired: the daily prescription carries the course past it"""
+        features = {"courses": [{"idDrug": 1, "validUntil": valid_until.isoformat()}]}
+
+        assert (
+            rule.prescalc_needs_rule(features, [_antimicrobial()], now=NOW) is needs
+        )
 
     @pytest.mark.parametrize(
         "posologies, needs",
@@ -924,3 +977,160 @@ class TestRuleEffect:
         assert rule.latest_covered_day(summary) == "2026-11-30"
         assert rule.latest_covered_day({"courses": []}) is None
         assert rule.latest_covered_day(None) is None
+
+
+class TestNextDueAt:
+    """When the rule next needs to run with no new data (dt_proximo_recalculo)"""
+
+    def test_a_daily_course_is_due_when_it_would_stop_running(self):
+        """Its expire plus the gap tolerance, when is_ongoing turns false"""
+        course = _running()
+
+        due = rule.next_due_at(
+            ongoing=[course], evaluations=[], next_review_date=None, now=NOW
+        )
+
+        assert due == course.end + timeline.GAP_TOLERANCE
+        assert rule.is_ongoing(course, due - timedelta(seconds=1))
+        assert not rule.is_ongoing(course, due)
+
+    def test_a_suspension_dated_ahead_is_due_at_the_suspension(self):
+        """A suspended course stops at its end, without tolerance"""
+        course = _prescribed(
+            _row(
+                date=NOW - timedelta(hours=6),
+                expire=NOW + timedelta(hours=18),
+                suspended_date=NOW + timedelta(hours=2),
+            )
+        )
+
+        due = rule.next_due_at(
+            ongoing=[course], evaluations=[], next_review_date=None, now=NOW
+        )
+
+        assert due == NOW + timedelta(hours=2)
+
+    def test_an_open_ended_order_is_never_due(self):
+        """An open-ended CPOE order runs until someone suspends it"""
+        course = _prescribed(_row(date=NOW - timedelta(days=2), cpoe=True))
+
+        assert (
+            rule.next_due_at(
+                ongoing=[course], evaluations=[], next_review_date=None, now=NOW
+            )
+            is None
+        )
+
+    def test_the_earliest_moment_wins(self):
+        """An expiry and a scheduled review before the course stops"""
+        course = _running()
+        evaluation = _evaluation(
+            1,
+            1,
+            course.start,
+            valid_until=NOW + timedelta(hours=3),
+            triggers=EXPIRED_TRIGGER,
+        )
+
+        assert (
+            rule.next_due_at(
+                ongoing=[course],
+                evaluations=[evaluation],
+                next_review_date=NOW + timedelta(hours=5),
+                now=NOW,
+            )
+            == NOW + timedelta(hours=3)
+        )
+        assert (
+            rule.next_due_at(
+                ongoing=[course],
+                evaluations=[],
+                next_review_date=NOW + timedelta(hours=5),
+                now=NOW,
+            )
+            == NOW + timedelta(hours=5)
+        )
+
+    def test_an_evaluation_without_the_expired_trigger_is_not_due(self):
+        """Its validity opens nothing, so it is not a moment to run"""
+        course = _running()
+        evaluation = _evaluation(
+            1, 1, course.start, valid_until=NOW + timedelta(hours=3), triggers=[]
+        )
+
+        assert rule.next_due_at(
+            ongoing=[course], evaluations=[evaluation], next_review_date=None, now=NOW
+        ) == course.end + timeline.GAP_TOLERANCE
+
+    def test_past_moments_are_left_out(self):
+        """An expiry or review date already past was judged by this run"""
+        course = _running()
+        evaluation = _evaluation(
+            1,
+            1,
+            course.start,
+            valid_until=NOW - timedelta(hours=1),
+            triggers=EXPIRED_TRIGGER,
+        )
+
+        assert rule.next_due_at(
+            ongoing=[course],
+            evaluations=[evaluation],
+            next_review_date=NOW - timedelta(days=1),
+            now=NOW,
+        ) == course.end + timeline.GAP_TOLERANCE
+
+    def test_exempt_courses_have_no_review_moments(self):
+        """An exempt course still stops, but its expiry and the review date open nothing"""
+        course = _running(id_drug=1)
+        evaluation = _evaluation(
+            1,
+            1,
+            course.start,
+            valid_until=NOW + timedelta(hours=3),
+            triggers=EXPIRED_TRIGGER,
+        )
+        exceptions = _exempt(drugs=[1])
+
+        assert rule.next_due_at(
+            ongoing=[course],
+            evaluations=[evaluation],
+            next_review_date=NOW + timedelta(hours=5),
+            now=NOW,
+            exceptions=exceptions,
+        ) == course.end + timeline.GAP_TOLERANCE
+
+    def test_a_discharge_dated_ahead_is_due(self):
+        """Even with nothing running"""
+        assert (
+            rule.next_due_at(
+                ongoing=[],
+                evaluations=[],
+                next_review_date=None,
+                now=NOW,
+                discharge_date=NOW + timedelta(hours=1),
+            )
+            == NOW + timedelta(hours=1)
+        )
+
+    def test_nothing_running_is_never_due(self):
+        """A closed record waits for prescalc to reopen it"""
+        assert (
+            rule.next_due_at(
+                ongoing=[], evaluations=[], next_review_date=NOW, now=NOW
+            )
+            is None
+        )
+
+    def test_lite_mode_is_never_due(self):
+        """Its nightly run is enough"""
+        assert (
+            rule.next_due_at(
+                ongoing=[_running()],
+                evaluations=[],
+                next_review_date=None,
+                now=NOW,
+                review=False,
+            )
+            is None
+        )

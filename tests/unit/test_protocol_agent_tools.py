@@ -490,14 +490,22 @@ def test_reference_exams_report_their_own_cap():
 # --------------------------------------------------------------------------
 
 
-def test_segments_are_mapped_to_id_and_description():
-    """The whole Segment row would be noise in the agent context"""
-    rows = [SimpleNamespace(id=1, description="Adulto", extra="ignored")]
+def test_segments_are_mapped_to_id_description_and_active():
+    """The whole Segment row would be noise in the agent context. Inactive
+    segments are listed too (flagged), since existing protocols may reference
+    them; status NULL counts as active."""
+    rows = [
+        SimpleNamespace(id=1, description="Adulto", status=None, extra="ignored"),
+        SimpleNamespace(id=2, description="Legado", status=0, extra="ignored"),
+    ]
 
-    with mock.patch.object(segment_service, "get_segments", return_value=rows):
+    with mock.patch.object(segment_service, "get_all_segments", return_value=rows):
         output, _ = _call("list_segments")
 
-    assert _items(output) == [{"id": 1, "description": "Adulto"}]
+    assert _items(output) == [
+        {"id": 1, "description": "Adulto", "active": True},
+        {"id": 2, "description": "Legado", "active": False},
+    ]
 
 
 def test_tags_are_mapped_to_name_and_type():

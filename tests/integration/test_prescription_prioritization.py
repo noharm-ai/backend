@@ -12,9 +12,11 @@ SEED_DATE = datetime(2020, 12, 31, 10, 0)
 
 
 def test_get_prescriptions_response_structure(client, analyst_headers):
-    """GET /prescriptions deve retornar lista com campos obrigatórios"""
-    response = client.get(
-        "/prescriptions?startDate=2020-12-31", headers=analyst_headers
+    """POST /prescriptions deve retornar lista com campos obrigatórios"""
+    response = client.post(
+        "/prescriptions",
+        json={"startDate": "2020-12-31"},
+        headers=analyst_headers,
     )
     body = response.get_json()
 
@@ -32,9 +34,10 @@ def test_get_prescriptions_response_structure(client, analyst_headers):
 
 
 def test_get_prescriptions_filter_by_segment_list(client, analyst_headers):
-    """GET /prescriptions?idSegment[]=1 deve retornar apenas prescrições do segmento 1"""
-    response = client.get(
-        "/prescriptions?idSegment[]=1&startDate=2020-12-31",
+    """POST /prescriptions com idSegment=[1] deve retornar apenas prescrições do segmento 1"""
+    response = client.post(
+        "/prescriptions",
+        json={"idSegment": [1], "startDate": "2020-12-31"},
         headers=analyst_headers,
     )
     data = response.get_json()["data"]
@@ -46,9 +49,10 @@ def test_get_prescriptions_filter_by_segment_list(client, analyst_headers):
 
 
 def test_get_prescriptions_filter_pending(client, analyst_headers):
-    """GET /prescriptions?pending=true deve retornar apenas prescrições pendentes"""
-    response = client.get(
-        "/prescriptions?pending=true&startDate=2020-12-31",
+    """POST /prescriptions com pending=true deve retornar apenas prescrições pendentes"""
+    response = client.post(
+        "/prescriptions",
+        json={"pending": True, "startDate": "2020-12-31"},
         headers=analyst_headers,
     )
     data = response.get_json()["data"]
@@ -59,9 +63,10 @@ def test_get_prescriptions_filter_pending(client, analyst_headers):
 
 
 def test_get_prescriptions_filter_agg(client, analyst_headers):
-    """GET /prescriptions?agg=true deve retornar apenas prescrições agregadas"""
-    response = client.get(
-        "/prescriptions?agg=true&startDate=2020-12-31",
+    """POST /prescriptions com agg=true deve retornar apenas prescrições agregadas"""
+    response = client.post(
+        "/prescriptions",
+        json={"agg": True, "startDate": "2020-12-31"},
         headers=analyst_headers,
     )
     data = response.get_json()["data"]
@@ -73,9 +78,10 @@ def test_get_prescriptions_filter_agg(client, analyst_headers):
 
 
 def test_get_prescriptions_filter_concilia(client, analyst_headers):
-    """GET /prescriptions?concilia=true deve retornar apenas prescrições com conciliação"""
-    response = client.get(
-        "/prescriptions?concilia=true&startDate=2020-12-31",
+    """POST /prescriptions com concilia=true deve retornar apenas prescrições com conciliação"""
+    response = client.post(
+        "/prescriptions",
+        json={"concilia": True, "startDate": "2020-12-31"},
         headers=analyst_headers,
     )
     data = response.get_json()["data"]
@@ -105,8 +111,10 @@ def test_get_prescriptions_includes_agg_false(client, analyst_headers):
     test_counters["id_prescription"] += 1
     test_counters["admission_number"] += 1
 
-    response = client.get(
-        "/prescriptions?startDate=2020-12-31", headers=analyst_headers
+    response = client.post(
+        "/prescriptions",
+        json={"startDate": "2020-12-31"},
+        headers=analyst_headers,
     )
     data = response.get_json()["data"]
 
@@ -115,7 +123,7 @@ def test_get_prescriptions_includes_agg_false(client, analyst_headers):
 
 
 def test_get_prescriptions_filter_agg_excludes_agg_false(client, analyst_headers):
-    """GET /prescriptions?agg=true não deve retornar prescrições com agg=False"""
+    """POST /prescriptions com agg=true não deve retornar prescrições com agg=False"""
     id_pres = test_counters["id_prescription"]
     adm = test_counters["admission_number"]
 
@@ -129,8 +137,9 @@ def test_get_prescriptions_filter_agg_excludes_agg_false(client, analyst_headers
     test_counters["id_prescription"] += 1
     test_counters["admission_number"] += 1
 
-    response = client.get(
-        "/prescriptions?agg=true&startDate=2020-12-31",
+    response = client.post(
+        "/prescriptions",
+        json={"agg": True, "startDate": "2020-12-31"},
         headers=analyst_headers,
     )
     data = response.get_json()["data"]

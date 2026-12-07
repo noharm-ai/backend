@@ -32,6 +32,14 @@ Tokens are obtained from `POST /authenticate`. Endpoints marked **[admin]** addi
 { "status": "error", "message": "Parâmetros inválidos", "validations": [...] }
 ```
 
+**Rate limit** — HTTP 429, when the logged user sent more requests in the
+current minute than the route's budget allows (200 by default; see
+[`agents/rate-limit.md`](agents/rate-limit.md)). `retryAfter` is the wait in
+seconds, also sent as the `Retry-After` header.
+```json
+{ "status": "error", "message": "...", "code": "errors.tooManyRequests", "retryAfter": 23 }
+```
+
 ---
 
 ## Authentication
@@ -61,7 +69,7 @@ Tokens are obtained from `POST /authenticate`. Endpoints marked **[admin]** addi
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/prescriptions` | List and prioritize prescriptions. See query params below. |
+| `POST` | `/prescriptions` | List and prioritize prescriptions. See body params below. `GET` is refused (405). |
 | `GET` | `/prescriptions/<idPrescription>` | Get a single prescription with all drugs and alerts. |
 | `GET` | `/prescriptions/<idPrescription>/cultures` | Get the patient's recent cultures flagged against the prescription drugs (the culture card). Empty without the `CULTURE` schema feature. |
 | `PUT` | `/prescriptions/<idPrescription>` | Update prescription fields. |
@@ -76,13 +84,14 @@ Tokens are obtained from `POST /authenticate`. Endpoints marked **[admin]** addi
 | `PUT` | `/prescriptions/drug/form` | Update drug form fields. |
 | `GET` | `/prescriptions/drug/<idPrescriptionDrug>/check-history` | Get drug check history. |
 
-### GET /prescriptions — query parameters
+### POST /prescriptions — body parameters
+
+A JSON object; every parameter is optional.
 
 | Param | Type | Description |
 |---|---|---|
-| `idSegment` | int | Filter by segment |
-| `idSegment[]` | int[] | Filter by multiple segments |
-| `idDept[]` | int[] | Filter by departments |
+| `idSegment` | int or int[] | Filter by one or more segments |
+| `idDept` | int[] | Filter by departments |
 | `startDate` | date | Start date (default: today) |
 | `endDate` | date | End date |
 | `pending` | bool | Show only pending (default: false) |

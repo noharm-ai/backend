@@ -24,6 +24,7 @@ from tests.conftest import session, session_commit
 from tests.integration.infection_control.helpers import (
     ANTIMICROBIAL_DRUG,
     CLOSED,
+    EXPIRED,
     INFECTION_CONTROL_QUEUE,
     OTHER_ADULT_DEPARTMENT,
     OTHER_DRUG,
@@ -215,17 +216,35 @@ def test_prescalc_queues_admission_it_reopens(infection_control, admission):
     assert _queued(admission) is not None
 
 
-def test_prescalc_leaves_new_department_to_full_run(infection_control, admission):
+def test_prescalc_points_record_at_new_prescription_day(infection_control, admission):
     """A new prescription-day in another department, without a new
-    antimicrobial, is not queued: the record points at it after the full run"""
+    antimicrobial, is not queued: prescalc points the record at it itself, so
+    the worklist shows the new department without waiting for the rule"""
     _prescribe_today(admission)
     _unqueue(admission)
+    before = _record(admission)["fkprescricao_ultima"]
 
     _prescribe_next_day(
-        admission, drugs=(OTHER_DRUG,), id_department=OTHER_ADULT_DEPARTMENT
+        admission, drugs=(ANTIMICROBIAL_DRUG,), id_department=OTHER_ADULT_DEPARTMENT
     )
 
     assert _queued(admission) is None
+    assert _record(admission)["fkprescricao_ultima"] != before
+    assert _record(admission)["fkprescricao_ultima"] == _last_prescription_day(
+        admission
+    )
+
+
+def test_prescalc_never_points_record_back(infection_control, admission):
+    """Recalculating an earlier prescription-day leaves the record on the latest"""
+    _prescribe_today(admission)
+    _prescribe_next_day(admission, drugs=(ANTIMICROBIAL_DRUG,))
+    latest = _last_prescription_day(admission)
+    assert _record(admission)["fkprescricao_ultima"] == latest
+
+    _prescalc(_prescribe(admission, _day(-3), _day(-2)))
+
+    assert _record(admission)["fkprescricao_ultima"] == latest
 
 
 def test_prescalc_follows_even_when_queueing_fails(
@@ -440,3 +459,62 @@ def test_prescalc_ignores_posology_of_record_kept_before(
     _run_job(admission)
     (pending,) = _open_pendings(admission)
     assert pending["tp_pendencia"] == POSOLOGY_CHANGED
+
+
+def _set_valid_until(admission_number, valid_until):
+    """Make the record keep this expiry for the antimicrobial's course, as if
+    the rule last saw it"""
+    session.execute(
+        text(
+            "UPDATE demo.ci_atendimento SET indicadores = jsonb_set(indicadores, "
+            "'{courses,0,validUntil}', to_jsonb(CAST(:valid_until AS text))) "
+            "WHERE nratendimento = :admission"
+        ),
+        {"valid_until": valid_until.isoformat(), "admission": admission_number},
+    )
+    session_commit()
+
+
+def test_prescalc_queues_expired_evaluation(
+    client, infection_controller_headers, infection_control, admission
+):
+    """A course whose evaluation watches its expiry keeps it, and a
+    prescription of the drug after it expired is queued: the rule judged the
+    expiry when it was due, maybe with the course ending before it"""
+    _prescribe_today(admission)
+    response = _review(
+        client,
+        infection_controller_headers,
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        triggers=[EXPIRED],
+    )
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    (course,) = _record(admission)["indicadores"]["courses"]
+    assert course["validUntil"] is not None
+    _unqueue(admission)
+
+    _prescalc(_prescribe(admission, _day(0), _day(2)))
+    assert _queued(admission) is None
+
+    _set_valid_until(admission, datetime.now() - timedelta(hours=1))
+    _prescalc(_prescribe(admission, _day(0), _day(2)))
+    assert _queued(admission) is not None
+
+
+def test_evaluation_without_expired_trigger_keeps_no_expiry(
+    client, infection_controller_headers, infection_control, admission
+):
+    """Only an evaluation watching its expiry keeps it for prescalc"""
+    _prescribe_today(admission)
+    response = _review(
+        client,
+        infection_controller_headers,
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        triggers=[],
+    )
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+
+    (course,) = _record(admission)["indicadores"]["courses"]
+    assert "validUntil" not in course

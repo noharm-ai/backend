@@ -6,6 +6,7 @@ from flask import Blueprint, request
 from markupsafe import escape as escape_html
 
 from decorators.api_endpoint_decorator import api_endpoint
+from models.enums import RateLimitBudgetEnum
 from services import (
     prescription_check_service,
 )
@@ -54,7 +55,7 @@ def create_aggregated_prescription_by_date(schema, admission_number):
 
 
 @app_stc.route("/static/prescriptions/status", methods=["POST"])
-@api_endpoint()
+@api_endpoint(rate_limit=RateLimitBudgetEnum.INTEGRATION)
 def static_prescription_status():
     data = request.get_json()
 
