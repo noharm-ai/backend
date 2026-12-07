@@ -843,6 +843,8 @@ def test_what_the_person_saw_names_the_cause_on_the_ticket(client, getname_setup
     assert "O navegador não aceita o certificado https do getname" in description
     assert "O que apareceu ao abrir o getname em uma aba" in description
     assert "Aviso de segurança (certificado)" in description
+    # the page shows the person no step: what each one found is read here, in words
+    assert "Sem conexão com o getname" in description
     assert _results()[0]["extra"]["checks"][0]["code"] == "saw_security_warning"
 
 

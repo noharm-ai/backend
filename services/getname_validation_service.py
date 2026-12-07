@@ -87,6 +87,45 @@ _OBSERVATION_LABELS = {
     "saw_timeout": "Não respondeu",
 }
 
+# What each step found, in words: the page shows the person none of it (only the
+# outcome and what to do), so the ticket is where a step is read. A code
+# without a label here shows as it came.
+_CODE_LABELS = {
+    "resolved_by_backend": "Os nomes são resolvidos pelos servidores da NoHarm",
+    "not_configured": "URL do getname não configurada",
+    "mixed_content_risk": "O getname usa http e a página da NoHarm usa https",
+    "local_network_denied": "Acesso à rede local bloqueado no navegador",
+    "mixed_content": "Chamada http bloqueada a partir de uma página https",
+    "unreachable": "Sem conexão com o getname",
+    "timeout": "Sem resposta do getname",
+    "cors": "O getname respondeu, mas recusa esta origem",
+    "legacy_version": "Versão antiga do getname, sem health check",
+    "http_error": "O getname respondeu com erro",
+    "not_healthy": "A resposta não é de um getname saudável",
+    "request_failed": "A consulta ao estado do getname falhou",
+    "database_timeout": "O getname não respondeu sobre o banco de dados",
+    "unhealthy": "O getname não consegue acessar o banco de dados",
+    "not_available": "Não informado por esta versão do getname",
+    "auth_disabled_on_getname": "A configuração pede autenticação, mas o getname não exige",
+    "auth_required_by_getname": "O getname exige autenticação, mas a configuração não envia",
+    "not_tested": "Não testado nesta configuração",
+    "token_unavailable": "A NoHarm não conseguiu gerar o token do getname",
+    "preflight_blocked": "O navegador bloqueou a consulta (CORS)",
+    "lookup_timeout": "A consulta não respondeu",
+    "found": "Consulta respondida",
+    "not_found_as_expected": "Consulta respondida (paciente de teste inexistente, como esperado)",
+    "token_refused": "O getname recusou o token da NoHarm",
+    "unauthorized": "O getname recusou a consulta sem autenticação",
+    "lookup_error": "A consulta retornou erro",
+    "permission_pending": "O navegador ainda não recebeu a permissão de acesso à rede local",
+    "permission_granted": "Permitida neste navegador",
+    "permission_not_required": "Não foi necessária para este endereço",
+    "custom_headers": (
+        "A NoHarm usa cabeçalhos próprios neste getname, que a página de validação não testa"
+    ),
+    "answered": "Consulta respondida",
+}
+
 _DIAGNOSIS_LABELS = {
     "ok": "Getname acessível e funcionando",
     "not_applicable": "Os nomes deste schema são resolvidos pelos servidores da NoHarm",
@@ -475,6 +514,12 @@ def _it_message_html(plan: dict, extra: dict, client_ip: str | None) -> str:
     )
 
 
+def _code_label(code: str | None) -> str:
+    """What a step found, in words: what the person saw in a tab, or what the
+    page's test ran into"""
+    return _OBSERVATION_LABELS.get(code) or _CODE_LABELS.get(code) or code or "-"
+
+
 def _receipt_html(
     schema: str, plan: dict, extra: dict, run: int, client_ip: str | None = None
 ) -> str:
@@ -511,7 +556,7 @@ def _receipt_html(
         "<tr>"
         f"<td>{escape(_CHECK_LABELS.get(check['id'], check['id']))}</td>"
         f"<td>{escape(_STATUS_LABELS.get(check['status'], check['status']))}</td>"
-        f"<td>{escape(_OBSERVATION_LABELS.get(check['code'], check['code']) or '-')}</td>"
+        f"<td>{escape(_code_label(check['code']))}</td>"
         f"<td>{escape(check['http_status'] if check['http_status'] is not None else '-')}</td>"
         f"<td>{escape(check['duration_ms'] if check['duration_ms'] is not None else '-')}</td>"
         f"<td>{escape(check['detail'] or '')}</td>"
