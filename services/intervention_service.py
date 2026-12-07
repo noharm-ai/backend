@@ -9,7 +9,12 @@ from decorators.has_permission_decorator import Permission, has_permission
 from exception.authorization_error import AuthorizationError
 from exception.validation_error import ValidationError
 from models.appendix import Department, Frequency, InterventionReason, MeasureUnit
-from models.enums import FeatureEnum, InterventionAuditEnum, InterventionEconomyTypeEnum
+from models.enums import (
+    FeatureEnum,
+    InterventionAuditEnum,
+    InterventionEconomyTypeEnum,
+    InterventionOriginEnum,
+)
 from models.main import Drug, User, db
 from models.prescription import (
     Intervention,
@@ -199,9 +204,7 @@ def get_interventions(
             # integer[] && smallint[] does not exist when it is not)
             cast(
                 Intervention.idInterventionReason, postgresql.ARRAY(db.Integer)
-            ).overlap(
-                cast(id_intervention_reason_list, postgresql.ARRAY(db.Integer))
-            )
+            ).overlap(cast(id_intervention_reason_list, postgresql.ARRAY(db.Integer)))
         )
 
     if has_economy != None and has_economy != "":
@@ -210,16 +213,12 @@ def get_interventions(
         else:
             interventions = interventions.filter(Intervention.economy_type == None)
 
-    # recorded by an infection control review or by the prescription screening
+    # registered by infection control or by the prescription screening
     if infection_control != None and infection_control != "":
         if infection_control:
-            interventions = interventions.filter(
-                Intervention.id_infection_control_evaluation != None
-            )
+            interventions = interventions.filter(infection_control_clause())
         else:
-            interventions = interventions.filter(
-                Intervention.id_infection_control_evaluation == None
-            )
+            interventions = interventions.filter(~infection_control_clause())
 
     if len(status_list) > 0:
         interventions = interventions.filter(Intervention.status.in_(status_list))
@@ -265,6 +264,8 @@ def get_interventions(
                     if i[0].id_infection_control_evaluation
                     else None
                 ),
+                # registered by infection control, in a review or not
+                "infectionControl": is_infection_control(i[0]),
                 "idSegment": (
                     i[1].idSegment if i[1] else i[7].idSegment if i[7] else None
                 ),
@@ -373,6 +374,7 @@ def create_drug_intervention(
     ram=None,
     id_infection_control_evaluation: int | None = None,
     interactions: list[int] | None = None,
+    origin_type: InterventionOriginEnum | None = None,
 ) -> Intervention:
     """Create a pending intervention on a prescribed drug, with the economy
     its reasons give it, and audit it. The caller checks the permissions."""
@@ -392,6 +394,7 @@ def create_drug_intervention(
     i.status = "s"
     i.economy_day_value_manual = False
     i.id_infection_control_evaluation = id_infection_control_evaluation
+    i.origin_type = origin_type.value if origin_type else None
 
     if admission_number:
         i.admissionNumber = admission_number
@@ -495,12 +498,31 @@ def add_multiple_interventions(
     return []
 
 
+def is_infection_control(intervention: Intervention) -> bool:
+    """Registered by infection control: from its intervention area (tp_origem)
+    or by a review (the ones a review recorded before tp_origem have only the
+    evaluation)"""
+    return (
+        intervention.origin_type == InterventionOriginEnum.INFECTION_CONTROL.value
+        or intervention.id_infection_control_evaluation is not None
+    )
+
+
+def infection_control_clause():
+    """is_infection_control as a filter; never null, so it can be negated"""
+    return or_(
+        func.coalesce(Intervention.origin_type, 0)
+        == InterventionOriginEnum.INFECTION_CONTROL.value,
+        Intervention.id_infection_control_evaluation != None,
+    )
+
+
 def can_change_intervention(intervention: Intervention, user: User) -> bool:
-    """Interventions recorded by an infection control review are changed by
-    infection control or by the prescription screening, the others only by the
+    """Interventions registered by infection control are changed by infection
+    control or by the prescription screening, the others only by the
     prescription screening"""
     permissions = Role.get_permissions_from_user(user=user)
-    if intervention.id_infection_control_evaluation:
+    if is_infection_control(intervention):
         return (
             Permission.WRITE_INFECTION_CONTROL in permissions
             or Permission.WRITE_PRESCRIPTION in permissions
@@ -512,6 +534,46 @@ def can_change_intervention(intervention: Intervention, user: User) -> bool:
 def validate_origin_permission(intervention: Intervention, user: User):
     if not can_change_intervention(intervention=intervention, user=user):
         raise AuthorizationError()
+
+
+def _validate_reasons_permission(reasons: list[InterventionReason], user: User):
+    """Without WRITE_PRESCRIPTION (infection control only), the reasons are the
+    ones flagged for infection control"""
+    permissions = Role.get_permissions_from_user(user=user)
+    if Permission.WRITE_PRESCRIPTION in permissions:
+        return
+
+    if any(not reason.infection_control for reason in reasons):
+        raise ValidationError(
+            "Motivo de intervenção inválido",
+            "errors.invalidParams",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+
+def validate_not_archived(intervention: Intervention):
+    """The prescribed drug (or the prescription, for one on the patient) is
+    still there: an archived intervention is not changed"""
+    record = True
+    if intervention.id != 0:
+        record = (
+            db.session.query(PrescriptionDrug)
+            .filter(PrescriptionDrug.id == intervention.id)
+            .first()
+        )
+    elif intervention.idPrescription != 0:
+        record = (
+            db.session.query(Prescription)
+            .filter(Prescription.id == intervention.idPrescription)
+            .first()
+        )
+
+    if not record:
+        raise ValidationError(
+            "Esta intervenção não pode ser alterada, pois está arquivada",
+            "errors.businessRules",
+            status.HTTP_400_BAD_REQUEST,
+        )
 
 
 def validate_drug_segment_authorization(id_prescription_drug, user: User):
@@ -542,8 +604,11 @@ def save_intervention(
     update_responsible=False,
     ram=None,
     period=None,
+    origin_type: InterventionOriginEnum | None = None,
 ):
-    """Create/update intervention"""
+    """Create/update intervention. origin_type marks a new one with where it was
+    registered (infection_control_service.save_intervention checks what an
+    infection control one can be); an existing one keeps its own"""
     if id_intervention == None and id_intervention_reason == None:
         # transition between versions
         raise ValidationError(
@@ -587,34 +652,7 @@ def save_intervention(
                 status.HTTP_400_BAD_REQUEST,
             )
 
-        if i.id != 0:
-            pd = (
-                db.session.query(PrescriptionDrug)
-                .filter(PrescriptionDrug.id == i.id)
-                .first()
-            )
-
-            if not pd:
-                raise ValidationError(
-                    "Esta intervenção não pode ser alterada, pois está arquivada",
-                    "errors.businessRules",
-                    status.HTTP_400_BAD_REQUEST,
-                )
-
-        # check if intervention fkprescricao is archived
-        if i.idPrescription != 0:
-            pd = (
-                db.session.query(Prescription)
-                .filter(Prescription.id == i.idPrescription)
-                .first()
-            )
-
-            if not pd:
-                raise ValidationError(
-                    "Esta intervenção não pode ser alterada, pois está arquivada",
-                    "errors.businessRules",
-                    status.HTTP_400_BAD_REQUEST,
-                )
+        validate_not_archived(i)
 
     if not i:
         new_intv = True
@@ -624,8 +662,9 @@ def save_intervention(
         i.date = datetime.today()
         i.update = datetime.today()
         i.user = user_context.id
+        i.origin_type = origin_type.value if origin_type else None
 
-        # only the infection control review creates its interventions
+        # without WRITE_PRESCRIPTION, only infection control ones
         validate_origin_permission(intervention=i, user=user_context)
 
     _validate_authorization(
@@ -661,6 +700,9 @@ def save_intervention(
         .filter(InterventionReason.id.in_(i.idInterventionReason))
         .all()
     )
+    if id_intervention_reason:
+        _validate_reasons_permission(reasons=reasons, user=user_context)
+
     # prescription intv can only have custom economy
     economy_type, has_ram = get_economy_type(
         reasons, prescription_level=id_prescription != 0

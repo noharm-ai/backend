@@ -346,6 +346,17 @@ def _get_patient_data(patient: Patient | None, last_prescription) -> dict:
     }
 
 
+def get_screening_prescription(admission_number: int):
+    """The prescription the screening shows for the patient now (see
+    _get_screening_prescription), or None when the admission has none"""
+    return _get_screening_prescription(
+        admission_number=admission_number,
+        last_prescription=antimicrobial_repository.get_last_prescription(
+            admission_number=admission_number
+        ),
+    )
+
+
 def _get_screening_prescription(admission_number: int, last_prescription):
     """The prescription the exams and the alerts are read from: the one the
     screening shows for the patient now.

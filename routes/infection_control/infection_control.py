@@ -176,6 +176,18 @@ def save_review():
     )
 
 
+@app_infection_control.route(
+    "/infection-control/admission/<int:admission_number>/interventions",
+    methods=["GET"],
+)
+@api_endpoint()
+def list_interventions(admission_number: int):
+    """Interventions infection control registered for an admission"""
+    return infection_control_service.list_interventions(
+        admission_number=admission_number
+    )
+
+
 @app_infection_control.route("/infection-control/admissions", methods=["POST"])
 @api_endpoint()
 def list_admissions():

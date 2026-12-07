@@ -263,8 +263,8 @@ def get_outcome_data(id_intervention, user_context: User, edit=False):
 
     # who may set the outcome: the ones infection control recorded are tagged
     intervention: Intervention = record[0]
-    data["header"]["infectionControl"] = bool(
-        intervention.id_infection_control_evaluation
+    data["header"]["infectionControl"] = intervention_service.is_infection_control(
+        intervention
     )
     data["header"]["locked"] = not intervention_service.can_change_intervention(
         intervention=intervention, user=user_context

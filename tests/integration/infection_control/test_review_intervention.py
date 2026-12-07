@@ -16,6 +16,14 @@ from security.role import Role
 from tests.conftest import get_access, make_headers, session, session_commit
 from tests.integration.infection_control.helpers import (
     ANTIMICROBIAL_DRUG,
+    REASON_IC,
+    REASON_IC_ALTERNATIVE,
+    REASON_IC_INACTIVE,
+    REASON_IC_SUBSTITUTION,
+    REASON_IC_SUBSTITUTION_FLAG,
+    REASON_IC_SUSPENSION,
+    REASON_NOT_IC,
+    UNAUTHORIZED_SEGMENT,
     DEPARTMENT_BY_SEGMENT,
     ADULT_SEGMENT,
     OTHER_DRUG,
@@ -26,97 +34,10 @@ from tests.integration.infection_control.helpers import (
 )
 from utils import status
 
-# synthetic reasons; the seed data flags none for infection control
-REASON_IC = 30100
-REASON_IC_SUSPENSION = 30101
-REASON_NOT_IC = 30102
-REASON_IC_INACTIVE = 30103
-REASON_PARENT = 30104
-# relates the drug to another: the substitute is required / optional
-REASON_IC_SUBSTITUTION = 30105
-REASON_IC_ALTERNATIVE = 30106
-# a substitution without a relation type, as the seed's "Substituição": the
-# relation type alone asks for a substitute
-REASON_IC_SUBSTITUTION_FLAG = 30107
-
 # drugs of the seed data: one flagged antimicrobial, recommended instead of
 # the one evaluated, and one that is not
 SUBSTITUTE_DRUG = 2
 NOT_ANTIMICROBIAL_DRUG = OTHER_DRUG
-
-
-@pytest.fixture
-def reasons():
-    """Intervention reasons for the review, one of them under a parent"""
-    rows = [
-        # id, name, parent, active, suspension, substitution, relation, ic
-        (REASON_PARENT, "ZZTEST Antimicrobiano", 0, True, False, False, 0, True),
-        (REASON_IC, "ZZTEST Espectro", REASON_PARENT, True, False, False, 0, True),
-        (REASON_IC_SUSPENSION, "ZZTEST Suspender", 0, True, True, False, 0, True),
-        (REASON_NOT_IC, "ZZTEST Diluição", 0, True, False, False, 0, False),
-        (REASON_IC_INACTIVE, "ZZTEST Inativo", 0, False, False, False, 0, True),
-        (REASON_IC_SUBSTITUTION, "ZZTEST Substituir", 0, True, False, True, 2, True),
-        (REASON_IC_ALTERNATIVE, "ZZTEST Alternativa", 0, True, False, False, 1, True),
-        (REASON_IC_SUBSTITUTION_FLAG, "ZZTEST Trocar", 0, True, False, True, 0, True),
-    ]
-    for (
-        id_reason,
-        name,
-        parent,
-        active,
-        suspension,
-        substitution,
-        relation_type,
-        infection_control,
-    ) in rows:
-        session.execute(
-            text(
-                "INSERT INTO demo.motivointervencao "
-                "(idmotivointervencao, nome, idmotivomae, ativo, suspensao, "
-                "substituicao, tp_relacao, controle_infeccao) "
-                "VALUES (:id, :name, :parent, :active, :suspension, "
-                ":substitution, :relation_type, :ic)"
-            ),
-            {
-                "id": id_reason,
-                "name": name,
-                "parent": parent,
-                "active": active,
-                "suspension": suspension,
-                "substitution": substitution,
-                "relation_type": relation_type,
-                "ic": infection_control,
-            },
-        )
-    session_commit()
-
-    yield
-
-    session.execute(
-        text(
-            "DELETE FROM demo.motivointervencao "
-            "WHERE idmotivointervencao BETWEEN 30100 AND 30199"
-        )
-    )
-    session_commit()
-
-
-@pytest.fixture
-def interventions(admission):
-    """Drop the interventions written for the admission"""
-    yield
-    session.execute(
-        text(
-            "DELETE FROM demo.intervencao_audit WHERE idintervencao IN "
-            "(SELECT idintervencao FROM demo.intervencao WHERE nratendimento = :a)"
-        ),
-        {"a": admission},
-    )
-    session.execute(
-        text("DELETE FROM demo.intervencao WHERE nratendimento = :a"),
-        {"a": admission},
-    )
-    session_commit()
 
 
 def _as(client, role: Role):
@@ -247,37 +168,6 @@ def test_non_conformity_records_intervention(
     assert served["interventions"] == [
         {"id": str(intervention["idintervencao"]), "status": "s"}
     ]
-
-
-# no usuario_autorizacao row of the demo user names it
-UNAUTHORIZED_SEGMENT = 99
-
-
-@pytest.fixture
-def unauthorized_segment_antimicrobial():
-    """Flag the antimicrobial on the unauthorized segment too, so a drug moved
-    there still runs as an antimicrobial"""
-    params = {"id_drug": ANTIMICROBIAL_DRUG, "id_segment": UNAUTHORIZED_SEGMENT}
-    session.execute(
-        text(
-            "INSERT INTO demo.medatributos (fkmedicamento, idsegmento, antimicro) "
-            "VALUES (:id_drug, :id_segment, true)"
-        ),
-        params,
-    )
-    session_commit()
-
-    yield
-
-    for table in ("medatributos_audit", "medatributos"):
-        session.execute(
-            text(
-                f"DELETE FROM demo.{table} "
-                "WHERE fkmedicamento = :id_drug AND idsegmento = :id_segment"
-            ),
-            params,
-        )
-    session_commit()
 
 
 def test_non_conformity_intervention_keeps_the_drug_segment(
