@@ -5,6 +5,8 @@ import re
 from flask import Blueprint, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
+from decorators.rate_limit_decorator import rate_limited
+from models.enums import RateLimitBudgetEnum
 from models.main import User, dbSession
 from services import name_service
 from utils import logger, status
@@ -16,6 +18,7 @@ app_names = Blueprint("app_names", __name__)
 
 @app_names.route("/names/<int:idPatient>", methods=["GET"])
 @jwt_required()
+@rate_limited(RateLimitBudgetEnum.NAMES)
 def proxy_name(idPatient):
     """Proxy get single name"""
     user = User.find(get_jwt_identity())
@@ -40,6 +43,7 @@ def proxy_name(idPatient):
 
 @app_names.route("/names", methods=["POST"])
 @jwt_required()
+@rate_limited(RateLimitBudgetEnum.NAMES)
 def proxy_multiple():
     """Proxy get multiple names"""
     user = User.find(get_jwt_identity())
@@ -68,6 +72,7 @@ def proxy_multiple():
 
 @app_names.route("/names/auth-token", methods=["GET"])
 @jwt_required()
+@rate_limited(RateLimitBudgetEnum.NAMES)
 def auth_token():
     """Get internal token"""
     user = User.find(get_jwt_identity())
@@ -88,6 +93,7 @@ def auth_token():
 
 @app_names.route("/names/search/<string:term>", methods=["GET"])
 @jwt_required()
+@rate_limited(RateLimitBudgetEnum.NAMES)
 def search_name(term):
     """Inverted name search"""
     if not _SEARCH_TERM_RE.fullmatch(term):

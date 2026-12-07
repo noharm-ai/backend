@@ -679,3 +679,6 @@ class RateLimitBudgetEnum(Enum):
     BULK = "bulk"
     # routes called by the integration of a hospital system, not by a person
     INTEGRATION = "integration"
+    # the /names routes: the frontend resolves the patient names of a list
+    # with one request per patient (or per batch), apart from the other routes
+    NAMES = "names"

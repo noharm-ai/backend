@@ -3,7 +3,8 @@
 Counts the requests of each user in fixed one-minute windows, in redis (in
 memory in development), and refuses the ones above the limit of the route's
 budget (RateLimitBudgetEnum).
-Called by @api_endpoint right after authentication, before any database work.
+Called right after authentication, before any database work: by @api_endpoint,
+and by @rate_limited on the authenticated routes outside it (/names).
 The rules are in docs/agents/rate-limit.md.
 """
 
@@ -170,6 +171,7 @@ def get_limit(budget: RateLimitBudgetEnum) -> int:
         RateLimitBudgetEnum.DEFAULT: Config.RATE_LIMIT_DEFAULT,
         RateLimitBudgetEnum.BULK: Config.RATE_LIMIT_BULK,
         RateLimitBudgetEnum.INTEGRATION: Config.RATE_LIMIT_INTEGRATION,
+        RateLimitBudgetEnum.NAMES: Config.RATE_LIMIT_NAMES,
     }
 
     return limits[budget]
