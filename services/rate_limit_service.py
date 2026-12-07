@@ -3,7 +3,8 @@
 Counts the requests of each user in fixed one-minute windows, in redis (in
 memory in development), and refuses the ones above the limit of the route's
 budget (RateLimitBudgetEnum).
-Called by @api_endpoint right after authentication, before any database work.
+Called right after authentication, before any database work: by @api_endpoint,
+and by @rate_limited on the authenticated routes outside it (/names).
 The rules are in docs/agents/rate-limit.md.
 """
 
@@ -42,8 +43,9 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
     """Count one request of the user against the budget.
 
     Raises RateLimitError when the user is over the budget's limit in the
-    current minute. A failure of the limiter never blocks: whatever goes
-    wrong while counting, the request goes through.
+    current minute; a budget not enforced yet (is_enforced) only logs it.
+    A failure of the limiter never blocks: whatever goes wrong while
+    counting, the request goes through.
     """
     limit = get_limit(budget)
     if not is_enabled() or limit <= 0:
@@ -72,6 +74,10 @@ def check(user_id: int, budget: RateLimitBudgetEnum):
         count = _count_in_redis(key=key)
 
     if count is not None and count > limit:
+        if not is_enforced(budget):
+            _log_dry_run(user_id=user_id, budget=budget, limit=limit, count=count)
+            return
+
         raise RateLimitError(
             retry_after=_seconds_to_next_window(now),
             limit=limit,
@@ -164,12 +170,50 @@ def is_enabled() -> bool:
     return counts_in_memory() or bool(Config.RATE_LIMIT_REDIS_HOST)
 
 
+def is_enforced(budget: RateLimitBudgetEnum) -> bool:
+    """Tell whether a request over the budget's limit is refused.
+
+    The names budget only counts (dry run) until RATE_LIMIT_NAMES_ENFORCE: its
+    limit is not sized from production data yet, and refusing a name leaves it
+    unresolved on the patient lists and stops a report's name load.
+    """
+    if budget == RateLimitBudgetEnum.NAMES:
+        return Config.RATE_LIMIT_NAMES_ENFORCE
+
+    return True
+
+
+def _log_dry_run(user_id: int, budget: RateLimitBudgetEnum, limit: int, count: int):
+    """Log a request over the limit of a budget that does not refuse yet.
+
+    Logged on the first request over the limit and then once every ``limit``
+    requests (count = limit + 1, 2 * limit + 1, ...), not on every request: a
+    list without a batch url sends thousands of name requests in a minute.
+    The highest count logged in a minute is the peak within ``limit``.
+    """
+    if (count - 1) % limit != 0:
+        return
+
+    logger.backend_logger.warning(
+        json.dumps(
+            {
+                "event": "rate_limit_exceeded_dry_run",
+                "user": user_id,
+                "budget": budget.value,
+                "limit": limit,
+                "count": count,
+            }
+        )
+    )
+
+
 def get_limit(budget: RateLimitBudgetEnum) -> int:
     """Return the requests per user per minute the budget allows (0 = no limit)"""
     limits = {
         RateLimitBudgetEnum.DEFAULT: Config.RATE_LIMIT_DEFAULT,
         RateLimitBudgetEnum.BULK: Config.RATE_LIMIT_BULK,
         RateLimitBudgetEnum.INTEGRATION: Config.RATE_LIMIT_INTEGRATION,
+        RateLimitBudgetEnum.NAMES: Config.RATE_LIMIT_NAMES,
     }
 
     return limits[budget]

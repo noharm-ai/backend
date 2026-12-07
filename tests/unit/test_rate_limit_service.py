@@ -14,6 +14,7 @@ rule can be driven directly:
   and for a budget whose limit is 0.
 """
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -376,6 +377,81 @@ def test_a_budget_with_limit_zero_is_not_counted(fake_redis, clock):
         _check(budget=RateLimitBudgetEnum.INTEGRATION, times=10)
 
     assert fake_redis.round_trips == 0
+
+
+# --------------------------------------------------------------------------
+# dry run (budgets that count without refusing)
+# --------------------------------------------------------------------------
+
+
+def _dry_run_counts(logger):
+    """The counts of the rate_limit_exceeded_dry_run events logged"""
+    events = [json.loads(call.args[0]) for call in logger.warning.call_args_list]
+
+    return [e["count"] for e in events if e["event"] == "rate_limit_exceeded_dry_run"]
+
+
+def test_the_names_budget_only_counts_by_default(fake_redis, clock):
+    """Over its limit the names budget lets the request through"""
+    with (
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES", 3),
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES_ENFORCE", False),
+    ):
+        _check(budget=RateLimitBudgetEnum.NAMES, times=10)
+
+
+def test_a_dry_run_logs_once_every_limit_requests(fake_redis, clock):
+    """Logged on the first request over the limit and once every ``limit``
+    requests after it, so the peak shows without a line per request"""
+    with (
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES", 3),
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES_ENFORCE", False),
+        patch.object(rate_limit_service.logger, "backend_logger") as logger,
+    ):
+        _check(budget=RateLimitBudgetEnum.NAMES, times=10)
+
+    assert _dry_run_counts(logger) == [4, 7, 10]
+    event = json.loads(logger.warning.call_args_list[0].args[0])
+    assert event == {
+        "event": "rate_limit_exceeded_dry_run",
+        "user": 42,
+        "budget": "names",
+        "limit": 3,
+        "count": 4,
+    }
+
+
+def test_a_dry_run_logs_nothing_within_the_limit(fake_redis, clock):
+    """Up to the limit there is nothing to log"""
+    with (
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES", 3),
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES_ENFORCE", False),
+        patch.object(rate_limit_service.logger, "backend_logger") as logger,
+    ):
+        _check(budget=RateLimitBudgetEnum.NAMES, times=3)
+
+    assert _dry_run_counts(logger) == []
+
+
+def test_the_names_budget_refuses_once_enforced(fake_redis, clock):
+    """RATE_LIMIT_NAMES_ENFORCE switches the refusal on"""
+    with (
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES", 3),
+        patch.object(rate_limit_service.Config, "RATE_LIMIT_NAMES_ENFORCE", True),
+    ):
+        _check(budget=RateLimitBudgetEnum.NAMES, times=3)
+
+        with pytest.raises(RateLimitError) as refused:
+            _check(budget=RateLimitBudgetEnum.NAMES)
+
+    assert refused.value.budget == "names"
+
+
+def test_every_other_budget_is_enforced():
+    """Only the names budget has a dry run"""
+    for budget in RateLimitBudgetEnum:
+        if budget != RateLimitBudgetEnum.NAMES:
+            assert rate_limit_service.is_enforced(budget)
 
 
 def test_every_budget_has_a_limit():

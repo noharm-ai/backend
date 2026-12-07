@@ -79,6 +79,12 @@ class Config:
     RATE_LIMIT_DEFAULT = int(getenv("RATE_LIMIT_DEFAULT", "200"))
     RATE_LIMIT_BULK = int(getenv("RATE_LIMIT_BULK", "600"))
     RATE_LIMIT_INTEGRATION = int(getenv("RATE_LIMIT_INTEGRATION", "300"))
+    RATE_LIMIT_NAMES = int(getenv("RATE_LIMIT_NAMES", "800"))
+    # the names budget only counts until this is true: above its limit it logs
+    # rate_limit_exceeded_dry_run instead of refusing (no data yet to size it)
+    RATE_LIMIT_NAMES_ENFORCE = (
+        getenv("RATE_LIMIT_NAMES_ENFORCE", "false").lower() == "true"
+    )
     # the limiter counts in a redis of its own, never in the cache one:
     # without a host the limiter is off. Development reads none of these: it
     # cannot reach that redis and counts in memory
