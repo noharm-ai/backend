@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     Integer,
+    Numeric,
     and_,
     case,
     column,
@@ -688,9 +689,20 @@ def list_admissions(
     now: datetime,
 ):
     """Followed admissions with the given statuses matching the worklist
-    filters, with the bed and department of their latest prescription-day.
-    The open ones first, longest in their status first, then the closed ones,
-    latest closed first"""
+    filters, with the bed, department and global score of their latest
+    prescription-day. The open ones first, longest in their status first, then
+    the closed ones, latest closed first; with filters.orderBy "globalScore",
+    the open ones still first (a closed record's score is of its last day
+    followed, stale), each group the highest global score first (none last),
+    then in that order.
+    filters.orderDirection "asc" reverses the key of the order chosen: the
+    lowest score first (none still last), or the open ones shortest in their
+    status first and the closed ones earliest closed first"""
+    # through numeric, so a score kept as "12.0" reads as 12 instead of failing
+    # the whole list
+    global_score = (
+        Prescription.features["globalScore"].astext.cast(Numeric).cast(Integer)
+    )
     query = (
         _worklist_query(
             entities=[
@@ -698,6 +710,7 @@ def list_admissions(
                 Patient,
                 Prescription.bed.label("bed"),
                 Department.name.label("department"),
+                global_score.label("global_score"),
             ],
             statuses=statuses,
             filters=filters,
@@ -719,17 +732,30 @@ def list_admissions(
     is_closed = (
         InfectionControlAdmission.status == InfectionControlStatusEnum.CLOSED.value
     )
-    return (
-        query.order_by(
+    reverse = filters.orderDirection == "asc"
+    status_order = [
+        # the open ones first, longest in their status first
+        is_closed,
+        case((is_closed, None), else_=InfectionControlAdmission.status_date),
+        # then the closed ones, latest closed first
+        InfectionControlAdmission.status_date.desc(),
+    ]
+    if filters.orderBy == "globalScore":
+        score = global_score.asc() if reverse else global_score.desc()
+        order = [is_closed, score.nulls_last(), *status_order[1:]]
+    elif reverse:
+        order = [
             is_closed,
-            case((is_closed, None), else_=InfectionControlAdmission.status_date),
-            InfectionControlAdmission.status_date.desc(),
-            InfectionControlAdmission.admission_number,
-        )
-        .limit(filters.limit)
-        .offset(filters.offset)
-        .all()
-    )
+            case((is_closed, None), else_=InfectionControlAdmission.status_date)
+            .desc()
+            .nulls_last(),
+            InfectionControlAdmission.status_date,
+        ]
+    else:
+        order = status_order
+    order.append(InfectionControlAdmission.admission_number)
+
+    return query.order_by(*order).limit(filters.limit).offset(filters.offset).all()
 
 
 def count_admissions(
