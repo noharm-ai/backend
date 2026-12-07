@@ -359,6 +359,8 @@ def test_login_answers_with_the_cache_key(client, analyst_headers):
         response.get_json()["namesCacheKey"]
         == _cache_key(client, analyst_headers).get_json()["data"]
     )
+    # the key travels in this answer: it is never cacheable either
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 # --------------------------------------------------------------------------

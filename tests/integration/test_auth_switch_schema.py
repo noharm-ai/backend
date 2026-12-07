@@ -176,6 +176,8 @@ def test_the_switch_answers_with_the_names_cache_key_of_the_target_schema(
 
     data = response.get_json()["data"]
     assert data["namesCacheKey"] != home.get_json()["data"]
+    # the key travels in this answer: it is never cacheable either
+    assert response.headers["Cache-Control"] == "no-store"
 
     switched = client.get(
         "/names/cache-key", headers=make_headers(data["access_token"])

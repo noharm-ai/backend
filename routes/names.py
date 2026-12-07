@@ -94,7 +94,7 @@ def cache_key():
 
     @after_this_request
     def no_store(response):
-        # the key must never land in an HTTP cache, on disk or in between
+        """Keeps the key out of every HTTP cache, on disk or in between"""
         response.headers["Cache-Control"] = "no-store"
         return response
 
