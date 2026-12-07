@@ -121,8 +121,9 @@ class InfectionControlListRequest(BaseModel):
     closedDays: int = Field(default=30, ge=1, le=365)
     # the order of the list, before the limit cuts it: "status" (the open
     # ones longest in their status first, then the closed ones latest closed
-    # first) or "globalScore" (the highest global score of the latest
-    # prescription-day first, none last, then as "status")
+    # first) or "globalScore" (the open ones still first, each group the
+    # highest global score of the latest prescription-day first, none last,
+    # then as "status")
     orderBy: Literal["status", "globalScore"] = "status"
     # "desc" the order above; "asc" reverses its key: the lowest global score
     # first (none still last), or the open ones shortest in their status

@@ -593,6 +593,49 @@ def test_worklist_orders_by_global_score(
     ]
 
 
+def test_worklist_orders_by_global_score_open_first(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+):
+    """Ordered by global score, the open admissions still come first: a closed
+    record keeps the score of its last day followed, stale. A score kept as
+    "12.0" reads as 12"""
+    for admission_number in (admission, second_admission):
+        _prescribe_today(admission_number)
+    _set_global_score(admission, 40)
+    _set_global_score(second_admission, 95)
+    _close(second_admission, days_ago=20)
+    session.execute(
+        text(
+            "UPDATE demo.prescricao "
+            "SET indicadores = CAST('{\"globalScore\": 12.0}' AS json) "
+            "WHERE fkprescricao = (SELECT fkprescricao_ultima "
+            "FROM demo.ci_atendimento WHERE nratendimento = :admission)"
+        ),
+        {"admission": admission},
+    )
+    session_commit()
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={
+            "status": [PENDING, REVISED, CLOSED],
+            "admissionNumbers": [admission, second_admission],
+            "orderBy": "globalScore",
+        },
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [
+        (a["admissionNumber"], a["globalScore"])
+        for a in response.get_json()["data"]["admissions"]
+    ] == [(admission, 12), (second_admission, 95)]
+
+
 def test_worklist_refuses_an_unknown_order(
     client, infection_controller_headers, infection_control, admission
 ):
