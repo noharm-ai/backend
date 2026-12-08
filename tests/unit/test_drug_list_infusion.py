@@ -247,12 +247,14 @@ def _infusion_row(
     solution_dose=None,
     solution_unit=None,
     suspended_date=None,
+    substance_tags=None,
 ):
     """Build a prescription row shaped like the ones getInfusionList consumes.
 
     Index 0 is the presmed row, index 2 the prescribed measure unit (whose ``id``
     is compared against the drug amount unit) and index 6 the drug attributes
-    (``amount``/``amountUnit`` describe the solution concentration).
+    (``amount``/``amountUnit`` describe the solution concentration). Index 11
+    is the substance, present only when ``substance_tags`` is given.
     """
     prescription_drug = SimpleNamespace(
         id=id,
@@ -275,7 +277,23 @@ def _infusion_row(
     measure_unit = (
         SimpleNamespace(id=measure_unit_id) if measure_unit_id is not None else None
     )
-    items = [prescription_drug, None, measure_unit, None, None, None, drug_attributes]
+    substance = (
+        SimpleNamespace(tags=substance_tags) if substance_tags is not None else None
+    )
+    items = [
+        prescription_drug,
+        None,
+        measure_unit,
+        None,
+        None,
+        None,
+        drug_attributes,
+        None,
+        None,
+        None,
+        None,
+        substance,
+    ]
     return _FakeRow(
         items,
         MeasureUnit=SimpleNamespace(measureunit_nh=prescribed_unit)
@@ -623,4 +641,106 @@ class TestGetInfusionList:
         assert result["101"]["vol"] == 0
         assert result["101"]["amount"] == 0
         assert result["101"]["totalVol"] == 12
+        assert result["101"]["disableTotal"] is False
+
+    def test_no_unitconversion_item_is_left_out_of_the_total(self):
+        """An item whose substance is tagged no_unitconversion adds nothing to the
+        group total, even when its dose converts to ml."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(id=1000, dose=100, prescribed_unit="ml"),
+                _infusion_row(
+                    id=1001,
+                    dose=20,
+                    prescribed_unit="ml",
+                    substance_tags=["no_unitconversion"],
+                ),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
+        assert result["101"]["totalVol"] == 100
+        assert result["101"]["disableTotal"] is False
+
+    def test_no_unitconversion_item_does_not_disable_the_total(self):
+        """An unconvertible item tagged no_unitconversion no longer disables the
+        group total: the other items are still summed."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(id=1000, dose=100, prescribed_unit="ml"),
+                _infusion_row(
+                    id=1001,
+                    dose=5,
+                    prescribed_unit="mg",
+                    default_unit="mg",
+                    substance_tags=["antimicro", "no_unitconversion"],
+                ),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
+        assert result["101"]["totalVol"] == 100
+        assert result["101"]["disableTotal"] is False
+
+    def test_no_unitconversion_item_without_dose_in_amount_unit(self):
+        """A tagged item prescribed in its amount unit without a dose does not
+        disable the total either."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(id=1000, dose=100, prescribed_unit="ml"),
+                _infusion_row(
+                    id=1001,
+                    dose=None,
+                    amount=5,
+                    amount_unit="mg",
+                    measure_unit_id="mg",
+                    substance_tags=["no_unitconversion"],
+                ),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
+        assert result["101"]["totalVol"] == 100
+        assert result["101"]["disableTotal"] is False
+
+    def test_other_substance_tags_keep_the_item_in_the_total(self):
+        """Only no_unitconversion leaves an item out: other tags change nothing."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(id=1000, dose=100, prescribed_unit="ml"),
+                _infusion_row(
+                    id=1001,
+                    dose=20,
+                    prescribed_unit="ml",
+                    substance_tags=["antimicro"],
+                ),
+            ]
+        )
+
+        assert drug_list.getInfusionList()["101"]["totalVol"] == 120
+
+    def test_tagged_item_keeps_the_group_speed(self):
+        """A tagged item is still read for the group's infusion speed."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(
+                    id=1000,
+                    dose=5,
+                    prescribed_unit="mg",
+                    default_unit="mg",
+                    solution_dose=10,
+                    solution_unit="ml/h",
+                    substance_tags=["no_unitconversion"],
+                ),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
+        assert result["101"]["speed"] == 10
+        assert result["101"]["speedUnit"] == "ml/h"
+        assert result["101"]["totalVol"] == 0
         assert result["101"]["disableTotal"] is False
