@@ -148,7 +148,7 @@ def test_feature_off(client, viewer_headers, admission):
     }
 
 
-def _prioritization(client, headers, agg=True):
+def _prioritization(client, headers, agg=True, **filters):
     """The prioritization rows of the last two days, by admission"""
     response = client.post(
         "/prescriptions",
@@ -156,6 +156,7 @@ def _prioritization(client, headers, agg=True):
             "startDate": (datetime.now() - timedelta(days=1)).date().isoformat(),
             "endDate": datetime.now().date().isoformat(),
             "agg": 1 if agg else 0,
+            **filters,
         },
         headers=headers,
     )
@@ -209,3 +210,47 @@ def test_prioritization_status_feature_off(client, analyst_headers, admission):
     rows = _prioritization(client, analyst_headers)
 
     assert "infectionControlStatus" not in rows[admission]
+
+
+def _followed_and_not(admission, second_admission):
+    """The first admission followed (pending), the second not followed"""
+    _prescribe_today(admission)
+    _prescalc(
+        _prescribe(
+            second_admission,
+            datetime.now() - timedelta(days=1),
+            datetime.now() + timedelta(days=1),
+            drugs=(OTHER_DRUG,),
+        )
+    )
+
+
+def test_prioritization_filter(
+    client, analyst_headers, infection_control, admission, second_admission
+):
+    """Filter by status; 0 is not followed, and several statuses add up"""
+    _followed_and_not(admission, second_admission)
+    ours = {admission, second_admission}
+
+    def admissions(statuses):
+        rows = _prioritization(
+            client, analyst_headers, infectionControlStatus=statuses
+        )
+        return set(rows) & ours
+
+    assert admissions([PENDING]) == {admission}
+    assert admissions([0]) == {second_admission}
+    assert admissions([PENDING, 0]) == ours
+    assert admissions([REVISED]) == set()
+    assert admissions([]) == ours
+
+
+def test_prioritization_filter_feature_off(
+    client, analyst_headers, admission, second_admission
+):
+    """Without INFECTION_CONTROL the filter is ignored"""
+    _followed_and_not(admission, second_admission)
+
+    rows = _prioritization(client, analyst_headers, infectionControlStatus=[0])
+
+    assert {admission, second_admission} <= set(rows)

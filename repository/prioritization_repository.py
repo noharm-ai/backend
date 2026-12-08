@@ -40,12 +40,17 @@ def _icd_filter(column, codes):
     return or_(*conditions)
 
 
-def _build_base_query(request: PrioritizationRequest):
+def _build_base_query(request: PrioritizationRequest, infection_control: bool = False):
     """Build the filtered query without SELECT columns, ORDER BY, or LIMIT.
 
     Returns a base SQLAlchemy query on the Prescription/Patient/Department/Segment
     join with all WHERE filters applied. Callers add their own column projection,
     ordering, and limiting on top via with_entities() / order_by() / limit().
+
+    With ``infection_control`` the infection control record of the admission
+    (ci_atendimento, by its primary key) is outer joined and the
+    ``infection_control_status`` filter applies; without it that filter is
+    ignored (a schema without the feature may not have the table).
     """
     q = (
         db.session.query(Prescription)
@@ -118,6 +123,22 @@ def _build_base_query(request: PrioritizationRequest):
             q = q.filter(
                 Prescription.reviewType == PrescriptionReviewTypeEnum.REVIEWED.value
             )
+
+    if infection_control:
+        q = q.outerjoin(
+            InfectionControlAdmission,
+            InfectionControlAdmission.admission_number == Prescription.admissionNumber,
+        )
+
+        if request.infection_control_status:
+            statuses = [s for s in request.infection_control_status if s != 0]
+            conditions = []
+            if statuses:
+                conditions.append(InfectionControlAdmission.status.in_(statuses))
+            if 0 in request.infection_control_status:
+                # not followed: no record
+                conditions.append(InfectionControlAdmission.admission_number == None)
+            q = q.filter(or_(*conditions))
 
     if request.agg:
         q = q.filter(Prescription.agg == True)
@@ -418,10 +439,11 @@ def get_prioritization_list(
 
     With ``infection_control`` each row also brings the infection control
     status of its admission (``infectionControlStatus``, ci_atendimento by its
-    primary key; None when the admission is not followed). Only ask for it in
-    a schema with the feature: a schema without it may not have the table.
+    primary key; None when the admission is not followed) and the
+    ``infection_control_status`` filter applies. Only ask for it in a schema
+    with the feature: a schema without it may not have the table.
     """
-    base_q = _build_base_query(request)
+    base_q = _build_base_query(request, infection_control=infection_control)
 
     # SET LOCAL lasts until the request transaction ends; keeps this query below
     # the 30s API Gateway limit and stops abandoned queries from loading the db
@@ -437,18 +459,13 @@ def get_prioritization_list(
         # the service truncates to 300 chars; fetch 301 to detect overflow
         func.left(Patient.observation, 301).label("observation"),
     ]
-    list_q = base_q
     if infection_control:
-        list_q = list_q.outerjoin(
-            InfectionControlAdmission,
-            InfectionControlAdmission.admission_number == Prescription.admissionNumber,
-        )
         entities.append(
             InfectionControlAdmission.status.label("infectionControlStatus")
         )
 
     results = (
-        list_q.with_entities(*entities).order_by(desc("globalScore")).limit(500).all()
+        base_q.with_entities(*entities).order_by(desc("globalScore")).limit(500).all()
     )
 
     total_records = (
