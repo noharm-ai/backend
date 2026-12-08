@@ -810,6 +810,19 @@ def count_admissions(
     return db.session.query(func.count()).select_from(matches).scalar()
 
 
+def get_admissions(admission_numbers: list[int]) -> list[InfectionControlAdmission]:
+    """The records of several admissions, without locking them; the ones not
+    followed are left out"""
+    if not admission_numbers:
+        return []
+
+    return (
+        db.session.query(InfectionControlAdmission)
+        .filter(InfectionControlAdmission.admission_number.in_(admission_numbers))
+        .all()
+    )
+
+
 def get_open_pendings_by_admission(
     admission_numbers: list[int],
 ) -> list[InfectionControlPending]:
