@@ -1,10 +1,12 @@
 """Tests: where an admission stands in the infection control, outside its page
 
-The screening reads the status and the last review of the admission
-(``GET /infection-control/admission/<n>/summary``), open to READ_PRESCRIPTION
-as well as READ_INFECTION_CONTROL; the patient prioritization brings the
-status of each admission (``infectionControlStatus``, None when not followed).
-Both only with INFECTION_CONTROL on.
+The screening's prescription (``GET /prescriptions/<id>``) brings the status
+of its admission (``infectionControlStatus``, None when not followed), joined
+to the prescription's own query; the details are read on demand
+(``GET /infection-control/admission/<n>/summary``: the status and the last
+review), open to READ_PRESCRIPTION as well as READ_INFECTION_CONTROL. The
+patient prioritization brings the status of each admission too. All only with
+INFECTION_CONTROL on.
 """
 
 from datetime import datetime, timedelta
@@ -19,6 +21,10 @@ from tests.integration.infection_control.helpers import (
     _prescalc,
     _prescribe_today,
     _review,
+)
+from tests.integration.test_prescription_view_queries import (  # noqa: F401
+    _reading,
+    statements,  # fixture, asked for by name
 )
 from utils import status
 
@@ -233,9 +239,7 @@ def test_prioritization_filter(
     ours = {admission, second_admission}
 
     def admissions(statuses):
-        rows = _prioritization(
-            client, analyst_headers, infectionControlStatus=statuses
-        )
+        rows = _prioritization(client, analyst_headers, infectionControlStatus=statuses)
         return set(rows) & ours
 
     assert admissions([PENDING]) == {admission}
@@ -254,3 +258,66 @@ def test_prioritization_filter_feature_off(
     rows = _prioritization(client, analyst_headers, infectionControlStatus=[0])
 
     assert {admission, second_admission} <= set(rows)
+
+
+def _prescription_view(client, headers, id_prescription):
+    response = client.get(f"/prescriptions/{id_prescription}", headers=headers)
+    assert response.status_code == status.HTTP_200_OK
+    return response.get_json()["data"]
+
+
+def test_prescription_view_status(
+    client, analyst_headers, infection_control, admission, second_admission
+):
+    """The screening's prescription brings the status of its admission, None
+    when not followed"""
+    followed = _prescribe_today(admission)
+    # no antimicrobial: not followed
+    not_followed = _prescribe(
+        second_admission,
+        datetime.now() - timedelta(days=1),
+        datetime.now() + timedelta(days=1),
+        drugs=(OTHER_DRUG,),
+    )
+    _prescalc(not_followed)
+
+    assert (
+        _prescription_view(client, analyst_headers, followed)["infectionControlStatus"]
+        == PENDING
+    )
+    view = _prescription_view(client, analyst_headers, not_followed)
+    assert "infectionControlStatus" in view
+    assert view["infectionControlStatus"] is None
+
+
+def test_prescription_view_status_feature_off(client, analyst_headers, admission):
+    """Without INFECTION_CONTROL the prescription doesn't bring it"""
+    id_prescription = _prescribe(
+        admission,
+        datetime.now() - timedelta(days=1),
+        datetime.now() + timedelta(days=1),
+    )
+
+    view = _prescription_view(client, analyst_headers, id_prescription)
+
+    assert "infectionControlStatus" not in view
+
+
+def test_prescription_view_status_costs_no_query(
+    client,
+    analyst_headers,
+    infection_control,
+    admission,
+    statements,  # noqa: F811 (the fixture imported above)
+):
+    """The status is joined to the prescription's query and the features are
+    still read once: the screening pays no query for it"""
+    id_prescription = _prescribe_today(admission)
+
+    statements.clear()
+    _prescription_view(client, analyst_headers, id_prescription)
+
+    status_reads = _reading(statements, "demo.ci_atendimento")
+    assert len(status_reads) == 1
+    assert "demo.prescricao" in status_reads[0]
+    assert len(_reading(statements, "demo.memoria")) == 1

@@ -11,6 +11,7 @@ from decorators.has_permission_decorator import Permission, has_permission
 from decorators.timed_decorator import timed
 from exception.validation_error import ValidationError
 from models.appendix import Department, ICDTable
+from models.infection_control import InfectionControlAdmission
 from models.enums import (
     AppFeatureFlagEnum,
     DrugTypeEnum,
@@ -81,7 +82,7 @@ def route_get_prescription_cultures(id_prescription: int, user_context: User = N
     the screen, so it is fetched here when the tab is opened.
     """
 
-    prescription, patient, _, segment, _, _ = _get_prescription_data(
+    prescription, patient, _, segment, *_ = _get_prescription_data(
         id_prescription=id_prescription
     )
 
@@ -224,8 +225,26 @@ def _internal_get_prescription(
     user_context: User,
     is_complete=False,
 ):
-    prescription, patient, department, segment, prescription_user, icd = (
-        _get_prescription_data(id_prescription=id_prescription)
+    # read first: the tenant features decide what the prescription's query
+    # joins (the infection control status). Not a query of its own: the same
+    # memory read _get_configs makes, moved ahead
+    memory_itens = _get_memory_itens()
+    features = _keep_features(memory_itens=memory_itens)
+    with_infection_control = (
+        is_complete and FeatureEnum.INFECTION_CONTROL.value in features
+    )
+
+    (
+        prescription,
+        patient,
+        department,
+        segment,
+        prescription_user,
+        icd,
+        infection_control_status,
+    ) = _get_prescription_data(
+        id_prescription=id_prescription,
+        with_infection_control=with_infection_control,
     )
 
     config_data = _get_configs(
@@ -234,6 +253,7 @@ def _internal_get_prescription(
         is_complete=is_complete,
         schema=user_context.schema,
         segment=segment,
+        memory_itens=memory_itens,
     )
 
     interventions = _get_interventions(
@@ -306,7 +326,7 @@ def _internal_get_prescription(
 
     review_data = _get_review_data(prescription=prescription, is_complete=is_complete)
 
-    return _format(
+    formatted = _format(
         prescription=prescription,
         patient=patient,
         department=department,
@@ -323,6 +343,13 @@ def _internal_get_prescription(
         alerts_data=alerts_data,
         icd=icd,
     )
+
+    # where the admission stands in the infection control (the CCIH button of
+    # the screening), None when not followed; absent without the feature
+    if with_infection_control:
+        formatted["infectionControlStatus"] = infection_control_status
+
+    return formatted
 
 
 @timed()
@@ -484,10 +511,27 @@ def _get_exist_intervention(interventions, dtPrescription, admission_number: int
 @timed()
 def _get_prescription_data(
     id_prescription: int,
-) -> tuple[Prescription, Patient, Department, Segment, User, ICDTable]:
+    with_infection_control: bool = False,
+) -> tuple[Prescription, Patient, Department, Segment, User, ICDTable, int | None]:
+    """The prescription with its patient, department, segment, user and ICD, in
+    one query. with_infection_control (only with INFECTION_CONTROL: a schema
+    without it may not have the table) also joins the admission's infection
+    control status, None when not followed (and always None without it)"""
+    entities = [Prescription, Patient, Department, Segment, User, ICDTable]
+    if with_infection_control:
+        entities.append(InfectionControlAdmission.status)
+
+    query = db.session.query(*entities)
+    if with_infection_control:
+        query = query.outerjoin(
+            InfectionControlAdmission,
+            InfectionControlAdmission.admission_number == Prescription.admissionNumber,
+        )
+
     data = (
-        db.session.query(Prescription, Patient, Department, Segment, User, ICDTable)
-        .outerjoin(Patient, Patient.admissionNumber == Prescription.admissionNumber)
+        query.outerjoin(
+            Patient, Patient.admissionNumber == Prescription.admissionNumber
+        )
         .outerjoin(ICDTable, Patient.id_icd == ICDTable.id_str)
         .outerjoin(
             Department,
@@ -522,13 +566,22 @@ def _get_prescription_data(
     segment: Segment = data[3]
     prescription_user: User = data[4]
     icd: ICDTable = data[5]
+    infection_control_status = data[6] if with_infection_control else None
 
     if patient is None:
         patient = Patient()
         patient.idPatient = prescription.idPatient
         patient.admissionNumber = prescription.admissionNumber
 
-    return prescription, patient, department, segment, prescription_user, icd
+    return (
+        prescription,
+        patient,
+        department,
+        segment,
+        prescription_user,
+        icd,
+        infection_control_status,
+    )
 
 
 def _get_patient_configs(patient: Patient) -> dict:
@@ -595,6 +648,21 @@ def _get_drug_list_configs(
     }
 
 
+def _get_memory_itens() -> dict:
+    """The memory items the prescription view reads, the tenant features and
+    the schema params among them, in one query"""
+    return memory_service.get_by_kind(
+        [
+            MemoryEnum.MAP_SCHEDULES_FASTING.value,
+            MemoryEnum.PRESMED_FORM.value,
+            MemoryEnum.ADMISSION_REPORTS.value,
+            MemoryEnum.ADMISSION_REPORTS_INTERNAL.value,
+            MemoryEnum.FEATURES.value,
+            MemoryEnum.SCHEMA_PARAMS.value,
+        ]
+    )
+
+
 def _keep_features(memory_itens: dict) -> list:
     """The tenant features among the memory items just read, kept for the rest
     of the request: the feature checks that follow (feature_service.has_feature)
@@ -615,24 +683,19 @@ def _get_configs(
     is_complete: bool,
     schema: str,
     segment: Segment | None = None,
+    memory_itens: dict | None = None,
 ):
     """Configs of the prescription view: memory, features, segment, patient
     and the schema params (a memory record, written by admin).
 
-    segment: the prescription's segment, when the caller already has it"""
+    segment: the prescription's segment, when the caller already has it;
+    memory_itens: the memory items (_get_memory_itens), when the caller
+    already read them"""
     data = {}
 
     # memory
-    memory_itens = memory_service.get_by_kind(
-        [
-            MemoryEnum.MAP_SCHEDULES_FASTING.value,
-            MemoryEnum.PRESMED_FORM.value,
-            MemoryEnum.ADMISSION_REPORTS.value,
-            MemoryEnum.ADMISSION_REPORTS_INTERNAL.value,
-            MemoryEnum.FEATURES.value,
-            MemoryEnum.SCHEMA_PARAMS.value,
-        ]
-    )
+    if memory_itens is None:
+        memory_itens = _get_memory_itens()
     data["schedules_fasting"] = memory_itens.get(
         MemoryEnum.MAP_SCHEDULES_FASTING.value, []
     )
@@ -1018,7 +1081,7 @@ def get_protocol_evaluation_context(id_prescription: int, user_context: User) ->
     """Builds the same inputs _get_alerts uses for protocol evaluation.
     Reused by the protocol trace endpoint to replay evaluation with tracing."""
 
-    prescription, patient, _, segment, _, _ = _get_prescription_data(
+    prescription, patient, _, segment, *_ = _get_prescription_data(
         id_prescription=id_prescription
     )
 
@@ -1084,7 +1147,7 @@ def get_interaction_evaluation_context(
     """Builds the same inputs _get_alerts uses for the interaction analysis.
     Reused by the interaction trace endpoint to replay the analysis."""
 
-    prescription, patient, _, segment, _, _ = _get_prescription_data(
+    prescription, patient, _, segment, *_ = _get_prescription_data(
         id_prescription=id_prescription
     )
 
