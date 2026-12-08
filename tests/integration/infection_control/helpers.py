@@ -35,6 +35,22 @@ ANTIMICROBIAL_DRUG = 1
 OTHER_DRUG = 4
 PATIENT_ID = 100702
 
+# synthetic reasons; the seed data flags none for infection control
+REASON_IC = 30100
+REASON_IC_SUSPENSION = 30101
+REASON_NOT_IC = 30102
+REASON_IC_INACTIVE = 30103
+REASON_PARENT = 30104
+# relates the drug to another: the substitute is required / optional
+REASON_IC_SUBSTITUTION = 30105
+REASON_IC_ALTERNATIVE = 30106
+# a substitution without a relation type, as the seed's "Substituição": the
+# relation type alone asks for a substitute
+REASON_IC_SUBSTITUTION_FLAG = 30107
+
+# no usuario_autorizacao row of the demo user names it
+UNAUTHORIZED_SEGMENT = 99
+
 PENDING = InfectionControlStatusEnum.PENDING.value
 REVISED = InfectionControlStatusEnum.REVISED.value
 CLOSED = InfectionControlStatusEnum.CLOSED.value

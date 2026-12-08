@@ -239,6 +239,8 @@ class Intervention(db.Model):
     id_infection_control_evaluation = db.Column(
         "fkci_avaliacao_atm", db.BigInteger, nullable=True
     )
+    # where it was registered (InterventionOriginEnum), null for the screening
+    origin_type = db.Column("tp_origem", db.Integer, nullable=True)
 
 
 class InterventionAudit(db.Model):

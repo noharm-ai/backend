@@ -170,6 +170,13 @@ class InterventionReasonRelationTypeEnum(Enum):
     REQUIRED = 2
 
 
+class InterventionOriginEnum(Enum):
+    """Where an intervention was registered outside the prescription screening
+    (intervencao.tp_origem); null for the screening"""
+
+    INFECTION_CONTROL = 1
+
+
 class InterventionStatusEnum(Enum):
     PENDING = "s"
     REMOVED = "0"
