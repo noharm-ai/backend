@@ -134,6 +134,14 @@ class InfectionControlListRequest(BaseModel):
     offset: int = Field(default=0, ge=0)
 
 
+class InfectionControlStatusListRequest(BaseModel):
+    """The admissions the worklist shows, to refresh their status (one
+    reviewed in another tab): no filter, no order, at most the worklist's
+    limit"""
+
+    admissionNumbers: list[int] = Field(default=[], max_length=500)
+
+
 class InfectionControlBackfillRequest(BaseModel):
     """One batch of the backfill, resumed after the last admission processed"""
 

@@ -42,6 +42,7 @@ from models.requests.infection_control_request import (
     InfectionControlBackfillRequest,
     InfectionControlListRequest,
     InfectionControlReviewRequest,
+    InfectionControlStatusListRequest,
 )
 from repository import (
     clinical_notes_type_repository,
@@ -1259,6 +1260,38 @@ def _search_admissions(
         ) from e
 
 
+def _worklist_status(admission_numbers: list[int]) -> tuple[dict, dict]:
+    """The open reasons (serialized) and the earliest validity of the
+    evaluations in force of each admission: one query each"""
+    pendings_by_admission: dict[int, list] = {}
+    for pending in infection_control_repository.get_open_pendings_by_admission(
+        admission_numbers=admission_numbers
+    ):
+        pendings_by_admission.setdefault(pending.admission_number, []).append(
+            _serialize_pending(pending)
+        )
+    validity = infection_control_repository.get_earliest_validity_by_admission(
+        admission_numbers=admission_numbers
+    )
+    return pendings_by_admission, validity
+
+
+def _serialize_worklist_status(
+    admission: InfectionControlAdmission, pendings_by_admission: dict, validity: dict
+) -> dict:
+    """What a review, a manual follow or the rule changes on a worklist row"""
+    return {
+        "admissionNumber": admission.admission_number,
+        "status": admission.status,
+        "statusDate": dateutils.to_iso(admission.status_date),
+        "nextReviewDate": dateutils.to_iso(admission.next_review_date),
+        "earliestValidUntil": dateutils.to_iso(
+            validity.get(admission.admission_number)
+        ),
+        "pendings": pendings_by_admission.get(admission.admission_number, []),
+    }
+
+
 @has_permission(Permission.READ_INFECTION_CONTROL)
 def list_admissions(request_data: InfectionControlListRequest):
     """Followed admissions for the worklist: the open ones longest in their
@@ -1275,17 +1308,7 @@ def list_admissions(request_data: InfectionControlListRequest):
         statuses=statuses, request_data=request_data, now=now
     )
     admission_numbers = [row.InfectionControlAdmission.admission_number for row in rows]
-
-    pendings_by_admission: dict[int, list] = {}
-    for pending in infection_control_repository.get_open_pendings_by_admission(
-        admission_numbers=admission_numbers
-    ):
-        pendings_by_admission.setdefault(pending.admission_number, []).append(
-            _serialize_pending(pending)
-        )
-    validity = infection_control_repository.get_earliest_validity_by_admission(
-        admission_numbers=admission_numbers
-    )
+    pendings_by_admission, validity = _worklist_status(admission_numbers)
 
     admissions = []
     for row in rows:
@@ -1293,7 +1316,6 @@ def list_admissions(request_data: InfectionControlListRequest):
         patient = row.Patient
         admissions.append(
             {
-                "admissionNumber": admission.admission_number,
                 "idPatient": str(patient.idPatient) if patient else None,
                 "birthdate": dateutils.to_iso(patient.birthdate) if patient else None,
                 "gender": patient.gender if patient else None,
@@ -1304,13 +1326,9 @@ def list_admissions(request_data: InfectionControlListRequest):
                 "department": row.department,
                 # of the latest prescription-day, as the prioritization shows it
                 "globalScore": row.global_score,
-                "status": admission.status,
-                "statusDate": dateutils.to_iso(admission.status_date),
-                "nextReviewDate": dateutils.to_iso(admission.next_review_date),
-                "earliestValidUntil": dateutils.to_iso(
-                    validity.get(admission.admission_number)
+                **_serialize_worklist_status(
+                    admission, pendings_by_admission, validity
                 ),
-                "pendings": pendings_by_admission.get(admission.admission_number, []),
             }
         )
 
@@ -1322,6 +1340,29 @@ def list_admissions(request_data: InfectionControlListRequest):
         "countLimited": count > COUNT_LIMIT,
         "admissions": admissions,
     }
+
+
+@has_permission(Permission.READ_INFECTION_CONTROL)
+def list_admissions_status(request_data: InfectionControlStatusListRequest):
+    """The status of the admissions the worklist shows, without its filters
+    or joins: the worklist asks for it when it gets the focus back, so a
+    patient reviewed in another tab shows as reviewed (as the prescription
+    prioritization does with /prescriptions/status-list). The admissions not
+    followed are left out"""
+    _check_feature()
+
+    admission_numbers = list(dict.fromkeys(request_data.admissionNumbers))
+    admissions = infection_control_repository.get_admissions(
+        admission_numbers=admission_numbers
+    )
+    pendings_by_admission, validity = _worklist_status(
+        [admission.admission_number for admission in admissions]
+    )
+
+    return [
+        _serialize_worklist_status(admission, pendings_by_admission, validity)
+        for admission in admissions
+    ]
 
 
 @has_permission(Permission.INTEGRATION_UTILS)
