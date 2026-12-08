@@ -29,9 +29,14 @@ def _get_first_administration_hour(intervals):
 @has_permission(Permission.READ_PRESCRIPTION)
 def get_prioritization_list(request: PrioritizationRequest):
     """List prescription prioritization results"""
+    # the patient prioritization shows where each patient stands in the
+    # infection control (full mode only); None when not followed
+    infection_control = bool(request.agg) and feature_service.has_feature(
+        FeatureEnum.INFECTION_CONTROL
+    )
     prioritization_results, total_records = (
         prioritization_repository.get_prioritization_list(
-            request=request, run_count=False
+            request=request, run_count=False, infection_control=infection_control
         )
     )
 
@@ -158,6 +163,11 @@ def get_prioritization_list(request: PrioritizationRequest):
                         p[0].features
                     ),
                     "reviewType": p[0].reviewType,
+                    **(
+                        {"infectionControlStatus": p.infectionControlStatus}
+                        if infection_control
+                        else {}
+                    ),
                     "observation": observation,
                     "totalRecords": total_records,
                     "agg": p[0].agg,

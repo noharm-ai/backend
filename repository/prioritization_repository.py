@@ -7,6 +7,7 @@ from sqlalchemy.dialects import postgresql
 from exception.validation_error import ValidationError
 from models.appendix import Department
 from models.enums import PatientConciliationStatusEnum, PrescriptionReviewTypeEnum
+from models.infection_control import InfectionControlAdmission
 from models.main import db
 from models.prescription import Patient, Prescription
 from models.requests.prioritization_request import PrioritizationRequest
@@ -405,11 +406,20 @@ def sample_prescription_ids(request: PrioritizationRequest, limit: int) -> list[
     return [r[0] for r in results]
 
 
-def get_prioritization_list(request: PrioritizationRequest, run_count: bool = True):
+def get_prioritization_list(
+    request: PrioritizationRequest,
+    run_count: bool = True,
+    infection_control: bool = False,
+):
     """List prescriptions for prioritization with an optional total count.
 
     Returns a tuple (results, total_records) where results is capped at 500 rows
     ordered by globalScore descending. total_records is len(results) when run_count=False.
+
+    With ``infection_control`` each row also brings the infection control
+    status of its admission (``infectionControlStatus``, ci_atendimento by its
+    primary key; None when the admission is not followed). Only ask for it in
+    a schema with the feature: a schema without it may not have the table.
     """
     base_q = _build_base_query(request)
 
@@ -417,20 +427,28 @@ def get_prioritization_list(request: PrioritizationRequest, run_count: bool = Tr
     # the 30s API Gateway limit and stops abandoned queries from loading the db
     db.session.execute(text("SET LOCAL statement_timeout = '25s'"))
 
-    results = (
-        base_q.with_entities(
-            Prescription,
-            Patient,
-            Department.name.label("department"),
-            (Prescription.features["globalScore"].astext.cast(Integer)).label(
-                "globalScore"
-            ),
-            # the service truncates to 300 chars; fetch 301 to detect overflow
-            func.left(Patient.observation, 301).label("observation"),
+    entities = [
+        Prescription,
+        Patient,
+        Department.name.label("department"),
+        (Prescription.features["globalScore"].astext.cast(Integer)).label(
+            "globalScore"
+        ),
+        # the service truncates to 300 chars; fetch 301 to detect overflow
+        func.left(Patient.observation, 301).label("observation"),
+    ]
+    list_q = base_q
+    if infection_control:
+        list_q = list_q.outerjoin(
+            InfectionControlAdmission,
+            InfectionControlAdmission.admission_number == Prescription.admissionNumber,
         )
-        .order_by(desc("globalScore"))
-        .limit(500)
-        .all()
+        entities.append(
+            InfectionControlAdmission.status.label("infectionControlStatus")
+        )
+
+    results = (
+        list_q.with_entities(*entities).order_by(desc("globalScore")).limit(500).all()
     )
 
     total_records = (

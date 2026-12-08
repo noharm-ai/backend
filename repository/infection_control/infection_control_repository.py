@@ -440,6 +440,28 @@ def get_reviews(admission_number: int) -> list[InfectionControlReview]:
     )
 
 
+def get_last_review(admission_number: int) -> InfectionControlReview | None:
+    """The latest review of an admission"""
+    return (
+        db.session.query(InfectionControlReview)
+        .filter(InfectionControlReview.admission_number == admission_number)
+        .order_by(
+            InfectionControlReview.created_at.desc(), InfectionControlReview.id.desc()
+        )
+        .first()
+    )
+
+
+def get_review_evaluations(id_review: int) -> list[AntimicrobialEvaluation]:
+    """The evaluations a review recorded, in the order they were saved"""
+    return (
+        db.session.query(AntimicrobialEvaluation)
+        .filter(AntimicrobialEvaluation.id_review == id_review)
+        .order_by(AntimicrobialEvaluation.created_at, AntimicrobialEvaluation.id)
+        .all()
+    )
+
+
 def get_backfill_candidates(since: datetime, after: int, limit: int) -> list[int]:
     """Admissions not yet followed, not discharged, with an antimicrobial
     valid after `since` or an open-ended order not suspended before it, in
@@ -593,8 +615,7 @@ def _active_course_conditions(now: datetime) -> list:
             value["end"].astext.is_(None),
             value["end"].astext.cast(DateTime) > now,
         ),
-        lambda value: func.coalesce(value["reviewRequired"].as_boolean(), True)
-        == True,
+        lambda value: func.coalesce(value["reviewRequired"].as_boolean(), True) == True,
     ]
 
 
