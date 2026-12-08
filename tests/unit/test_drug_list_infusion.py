@@ -726,8 +726,9 @@ class TestGetInfusionList:
         """A tagged item is still read for the group's infusion speed."""
         drug_list = _make_drug_list_with(
             [
+                _infusion_row(id=1000, dose=100, prescribed_unit="ml"),
                 _infusion_row(
-                    id=1000,
+                    id=1001,
                     dose=5,
                     prescribed_unit="mg",
                     default_unit="mg",
@@ -742,5 +743,100 @@ class TestGetInfusionList:
 
         assert result["101"]["speed"] == 10
         assert result["101"]["speedUnit"] == "ml/h"
+        assert result["101"]["totalVol"] == 100
+
+    def test_group_of_tagged_items_only_has_no_total(self):
+        """A group whose only item is tagged has no total to show: disabled, not
+        a total of 0 ml."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(
+                    dose=5,
+                    prescribed_unit="ml",
+                    substance_tags=["no_unitconversion"],
+                ),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
         assert result["101"]["totalVol"] == 0
+        assert result["101"]["disableTotal"] is True
+
+    def test_tagged_item_next_to_suspended_items_only_has_no_total(self):
+        """Suspended items are not counted, so a tagged item beside them alone
+        leaves the group without a total."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(
+                    id=1000,
+                    dose=100,
+                    prescribed_unit="ml",
+                    suspended_date=datetime(2026, 1, 1),
+                ),
+                _infusion_row(
+                    id=1001,
+                    dose=5,
+                    prescribed_unit="ml",
+                    substance_tags=["no_unitconversion"],
+                ),
+            ]
+        )
+
+        assert drug_list.getInfusionList()["101"]["disableTotal"] is True
+
+    def test_tagged_item_without_volume_keeps_the_concentration_of_others(self):
+        """A tagged main component ("000") whose dose has no ml conversion does
+        not write a vol of 0 into the concentration: the next item sets it."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(
+                    id=1000,
+                    dose=5,
+                    prescribed_unit="mg",
+                    default_unit="mg",
+                    amount=50,
+                    amount_unit="UI",
+                    substance_tags=["no_unitconversion"],
+                ),
+                _infusion_row(
+                    id=1001,
+                    dose=100,
+                    prescribed_unit="ml",
+                    amount=2,
+                    amount_unit="mg",
+                ),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
+        assert result["101"]["vol"] == 100
+        assert result["101"]["amount"] == 2
+        assert result["101"]["unit"] == "mg"
+        assert result["101"]["totalVol"] == 100
         assert result["101"]["disableTotal"] is False
+
+    def test_tagged_item_with_a_volume_sets_the_concentration(self):
+        """A tagged item whose volume is known (dose in its amount unit) still
+        sets the concentration, though it stays out of the total."""
+        drug_list = _make_drug_list_with(
+            [
+                _infusion_row(
+                    id=1000,
+                    dose=25,
+                    amount=5,
+                    amount_unit="mg",
+                    measure_unit_id="mg",
+                    substance_tags=["no_unitconversion"],
+                ),
+                _infusion_row(id=1001, dose=100, prescribed_unit="ml"),
+            ]
+        )
+
+        result = drug_list.getInfusionList()
+
+        assert result["101"]["vol"] == 5
+        assert result["101"]["amount"] == 5
+        assert result["101"]["unit"] == "mg"
+        assert result["101"]["totalVol"] == 100

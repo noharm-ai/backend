@@ -647,9 +647,12 @@ class DrugList:
     def getInfusionList(self):
         """Infusion info for total volume calculation. Keyed by solution group. Used in Solution Calculator.
         Items whose substance is tagged no_unitconversion neither add to totalVol
-        nor disable it (is_excluded_from_total_volume)"""
+        nor disable it (is_excluded_from_total_volume), but a group with no
+        other active item has no total to show: disableTotal"""
         result = {}
         priority_set = {}  # True once a "000"-suffix id item has set vol/amount for this key
+        has_counted = {}  # an active item not tagged no_unitconversion is in totalVol
+        has_excluded = {}  # an active item tagged no_unitconversion was left out
 
         for pd in self.drugList:
             if pd[0].solutionGroup or pd[0].cpoe_group:
@@ -666,6 +669,8 @@ class DrugList:
                         "disableTotal": False,
                     }
                     priority_set[key] = False
+                    has_counted[key] = False
+                    has_excluded[key] = False
 
                 excluded_from_total = self.is_excluded_from_total_volume(pd)
                 pd_dose = self.get_solution_dose(pd)
@@ -681,12 +686,7 @@ class DrugList:
                     should_update = is_priority or not priority_set[key]
 
                     if pd[6] and pd[6].amount and pd[6].amountUnit:
-                        if should_update:
-                            result[key]["vol"] = pd_dose
-                            result[key]["amount"] = pd[6].amount
-                            result[key]["unit"] = pd[6].amountUnit
-                            if is_priority:
-                                priority_set[key] = True
+                        item_vol = pd_dose
 
                         if (
                             pd[2]
@@ -698,14 +698,20 @@ class DrugList:
                                 # unknown and flag the total instead of guessing
                                 if not excluded_from_total:
                                     result[key]["disableTotal"] = True
-                                if should_update:
-                                    result[key]["vol"] = 0
-                                pd_dose = 0
+                                item_vol = 0
                             else:
-                                recalc = round(pd[0].dose / pd[6].amount, 5)
-                                if should_update:
-                                    result[key]["vol"] = recalc
-                                pd_dose = recalc  # always update for totalVol
+                                item_vol = round(pd[0].dose / pd[6].amount, 5)
+
+                        # a tagged item without a volume leaves the concentration
+                        # to the other items: nothing would flag a vol of 0
+                        if should_update and (item_vol or not excluded_from_total):
+                            result[key]["vol"] = item_vol
+                            result[key]["amount"] = pd[6].amount
+                            result[key]["unit"] = pd[6].amountUnit
+                            if is_priority:
+                                priority_set[key] = True
+
+                        pd_dose = item_vol  # always update for totalVol
 
                     if pd[6] and pd[6].amount and pd[6].amountUnit is None:
                         if should_update:
@@ -721,10 +727,17 @@ class DrugList:
                         result[key]["speedUnit"] = pd[0].solutionUnit
 
                     if excluded_from_total:
+                        has_excluded[key] = True
                         continue
 
+                    has_counted[key] = True
                     result[key]["totalVol"] += pd_dose if pd_dose else 0
                     result[key]["totalVol"] = round(result[key]["totalVol"], 3)
+
+        for key, infusion in result.items():
+            if has_excluded[key] and not has_counted[key]:
+                # every active item was left out: 0 ml would read as a total
+                infusion["disableTotal"] = True
 
         return result
 
