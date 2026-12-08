@@ -6,6 +6,8 @@ class NavCopyPatientRequest(BaseModel):
     name: str
     phone: str
     clinical_notes: dict
+    # the user confirmed the copy of a patient already in navigation
+    force: bool = False
 
 
 class NavCreateDischargeSummaryRequest(BaseModel):
