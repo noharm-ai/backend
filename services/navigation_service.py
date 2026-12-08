@@ -105,6 +105,13 @@ def copy_patient(request_data: NavCopyPatientRequest, user_context: User):
         "force": request_data.force,
     }
 
+    if request_data.force:
+        logger.backend_logger.info(
+            "Navigation copy patient forced: admission %s, user %s",
+            request_data.admission_number,
+            user_context.id,
+        )
+
     lambda_client = aws.get_client("lambda", region_name=Config.NIFI_SQS_QUEUE_REGION)
     response = lambda_client.invoke(
         FunctionName=Config.BACKEND_FUNCTION_NAME,
@@ -123,7 +130,12 @@ def copy_patient(request_data: NavCopyPatientRequest, user_context: User):
 
         raise ValidationError(
             "Este paciente já foi copiado para a navegação.",
-            "errors.patientAlreadyInNavigation",
+            # refused even when forced: not offered for confirmation again
+            (
+                "errors.businessRules"
+                if request_data.force
+                else "errors.patientAlreadyInNavigation"
+            ),
             status.HTTP_400_BAD_REQUEST,
         )
 
