@@ -318,6 +318,10 @@ class SubstanceTagEnum(Enum):
     # never raises the allergy alert nor the cross reactivity alert, for every
     # client (alert_service.is_allergy_alert_disabled)
     NO_ALLERGY_ALERT = "no_allergy_alert"
+    # left out of the solution total volume (DrugList.getInfusionList): its dose
+    # is not converted to ml, so it neither adds to the total nor disables it.
+    # Only the total volume: missingConvertFactor and the dose alerts are as before
+    NO_UNITCONVERSION = "no_unitconversion"
 
 
 class TagTypeEnum(Enum):
