@@ -534,3 +534,28 @@ def test_copy_rejects_a_patient_already_in_navigation(
         response.get_json()["message"]
         == "Este paciente já foi copiado para a navegação."
     )
+    # the frontend recognises it by this code to offer the copy anyway
+    assert response.get_json()["code"] == "errors.patientAlreadyInNavigation"
+
+
+def test_copy_is_not_forced_by_default(
+    client, navigator_headers, cohort, fernet, lambda_client
+):
+    """Without force, the Lambda keeps refusing a patient already in navigation."""
+    client.post(URL, json=_body(ADMISSION_STANDARD), headers=navigator_headers)
+
+    assert _sent_payload(lambda_client)["force"] is False
+
+
+def test_copy_sends_force_to_the_lambda(
+    client, navigator_headers, cohort, fernet, lambda_client
+):
+    """The user confirmed the copy of a patient already in navigation."""
+    response = client.post(
+        URL,
+        json={**_body(ADMISSION_STANDARD), "force": True},
+        headers=navigator_headers,
+    )
+
+    assert response.status_code == 200
+    assert _sent_payload(lambda_client)["force"] is True
