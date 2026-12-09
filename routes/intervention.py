@@ -2,8 +2,11 @@ from flask import Blueprint, request
 
 from services.admin import admin_intervention_reason_service
 from services import intervention_service, intervention_outcome_service
+from services.infection_control import infection_control_service
+from exception.validation_error import ValidationError
+from utils import status
 from decorators.api_endpoint_decorator import api_endpoint
-from models.enums import RateLimitBudgetEnum
+from models.enums import InterventionOriginEnum, RateLimitBudgetEnum
 
 app_itrv = Blueprint("app_itrv", __name__)
 
@@ -14,9 +17,20 @@ def save_intervention():
     data = request.get_json()
 
     id_prescription_drug_list = data.get("idPrescriptionDrugList", [])
+    origin = data.get("origin", None)
+
+    if origin is not None and (
+        origin != InterventionOriginEnum.INFECTION_CONTROL.value
+        or len(id_prescription_drug_list) > 0
+    ):
+        raise ValidationError(
+            "Parâmetros inválidos",
+            "errors.invalidParameter",
+            status.HTTP_400_BAD_REQUEST,
+        )
 
     if len(id_prescription_drug_list) > 0:
-        result = intervention_service.add_multiple_interventions(
+        return intervention_service.add_multiple_interventions(
             id_prescription_drug_list=id_prescription_drug_list,
             admission_number=data.get("admissionNumber", None),
             id_intervention_reason=data.get("idInterventionReason", None),
@@ -26,32 +40,36 @@ def save_intervention():
             agg_id_prescription=data.get("aggIdPrescription", None),
             ram=data.get("ramData", None),
         )
-    else:
-        result = intervention_service.save_intervention(
-            id_intervention=data.get("idIntervention", None),
-            id_prescription=data.get("idPrescription", "0"),
-            id_prescription_drug=data.get("idPrescriptionDrug", "0"),
-            new_status=data.get("status", "s"),
-            admission_number=data.get("admissionNumber", None),
-            id_intervention_reason=data.get("idInterventionReason", None),
-            error=data.get("error", None),
-            cost=data.get("cost", None),
-            observation=data.get("observation", None),
-            interactions=data.get("interactions", None),
-            transcription=data.get("transcription", None),
-            economy_days=(
-                data.get("economyDays", None) if "economyDays" in data else -1
-            ),
-            expended_dose=(
-                data.get("expendedDose", None) if "expendedDose" in data else -1
-            ),
-            agg_id_prescription=data.get("aggIdPrescription", None),
-            update_responsible=data.get("updateResponsible", False),
-            ram=data.get("ramData", None),
-            period=data.get("period", None),
-        )
 
-    return result
+    intervention = {
+        "id_intervention": data.get("idIntervention", None),
+        "id_prescription": data.get("idPrescription", "0"),
+        "id_prescription_drug": data.get("idPrescriptionDrug", "0"),
+        "new_status": data.get("status", "s"),
+        "admission_number": data.get("admissionNumber", None),
+        "id_intervention_reason": data.get("idInterventionReason", None),
+        "error": data.get("error", None),
+        "cost": data.get("cost", None),
+        "observation": data.get("observation", None),
+        "interactions": data.get("interactions", None),
+        "transcription": data.get("transcription", None),
+        "economy_days": (
+            data.get("economyDays", None) if "economyDays" in data else -1
+        ),
+        "expended_dose": (
+            data.get("expendedDose", None) if "expendedDose" in data else -1
+        ),
+        "agg_id_prescription": data.get("aggIdPrescription", None),
+        "update_responsible": data.get("updateResponsible", False),
+        "ram": data.get("ramData", None),
+        "period": data.get("period", None),
+    }
+
+    # registered by infection control, on its page
+    if origin is not None:
+        return infection_control_service.save_intervention(**intervention)
+
+    return intervention_service.save_intervention(**intervention)
 
 
 @app_itrv.route("/intervention/reasons", methods=["GET"])

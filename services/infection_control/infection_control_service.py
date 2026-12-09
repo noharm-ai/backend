@@ -24,6 +24,7 @@ from models.enums import (
     InfectionControlOriginEnum,
     InfectionControlStatusEnum,
     InfectionFocusEnum,
+    InterventionOriginEnum,
     InterventionReasonRelationTypeEnum,
     PrescriptionClinicalNoteStatusEnum,
 )
@@ -41,6 +42,7 @@ from models.requests.infection_control_request import (
     InfectionControlBackfillRequest,
     InfectionControlListRequest,
     InfectionControlReviewRequest,
+    InfectionControlStatusListRequest,
 )
 from repository import (
     clinical_notes_type_repository,
@@ -69,7 +71,7 @@ from services.infection_control.antimicrobial_timeline_service import (
     GAP_TOLERANCE,
     Course,
 )
-from utils import dateutils, db_utils, logger, status
+from utils import dateutils, db_utils, logger, prescriptionutils, status
 
 # letters typed before the drugs are searched
 MIN_DRUG_SEARCH = 3
@@ -561,11 +563,35 @@ def _validate_review(
                 status.HTTP_400_BAD_REQUEST,
             )
 
-    id_reasons = {
-        id_reason
-        for evaluation in request_data.evaluations
-        for id_reason in evaluation.interventionReasons
-    }
+    reasons = _get_reasons(
+        id_reasons={
+            id_reason
+            for evaluation in request_data.evaluations
+            for id_reason in evaluation.interventionReasons
+        },
+        message="Motivo de não conformidade inválido",
+    )
+
+    for evaluation in request_data.evaluations:
+        _validate_substitute(
+            reasons=[reasons[r] for r in evaluation.interventionReasons],
+            substitute=evaluation.substituteDrug,
+        )
+
+    _validate_substitute_antimicrobials(
+        {
+            evaluation.substituteDrug
+            for evaluation in request_data.evaluations
+            if evaluation.substituteDrug is not None
+        }
+    )
+
+    return reasons
+
+
+def _get_reasons(id_reasons: set[int], message: str) -> dict:
+    """The intervention reasons, by id: each one active and flagged for
+    infection control"""
     reasons = {
         reason.id: reason
         for reason, _ in infection_control_repository.get_intervention_reasons(
@@ -575,41 +601,36 @@ def _validate_review(
     }
     if id_reasons - reasons.keys():
         raise ValidationError(
-            "Motivo de não conformidade inválido",
+            message, "errors.invalidParams", status.HTTP_400_BAD_REQUEST
+        )
+
+    return reasons
+
+
+def _validate_substitute(reasons: list, substitute: int | None):
+    """A reason related to another drug takes a substitute; one whose relation
+    is required must have it"""
+    relation_types = {reason.relation_type for reason in reasons}
+    if substitute is None:
+        if InterventionReasonRelationTypeEnum.REQUIRED.value in relation_types:
+            raise ValidationError(
+                "Informe o medicamento substituto",
+                "errors.invalidParams",
+                status.HTTP_400_BAD_REQUEST,
+            )
+    elif not relation_types & {
+        InterventionReasonRelationTypeEnum.OPTIONAL.value,
+        InterventionReasonRelationTypeEnum.REQUIRED.value,
+    }:
+        raise ValidationError(
+            "Os motivos não indicam medicamento substituto",
             "errors.invalidParams",
             status.HTTP_400_BAD_REQUEST,
         )
 
-    # a reason related to another drug takes a substitute; one whose relation
-    # is required must have it
-    for evaluation in request_data.evaluations:
-        relation_types = {
-            reasons[id_reason].relation_type
-            for id_reason in evaluation.interventionReasons
-        }
-        if evaluation.substituteDrug is None:
-            if InterventionReasonRelationTypeEnum.REQUIRED.value in relation_types:
-                raise ValidationError(
-                    "Informe o medicamento substituto",
-                    "errors.invalidParams",
-                    status.HTTP_400_BAD_REQUEST,
-                )
-        elif not relation_types & {
-            InterventionReasonRelationTypeEnum.OPTIONAL.value,
-            InterventionReasonRelationTypeEnum.REQUIRED.value,
-        }:
-            raise ValidationError(
-                "Os motivos não indicam medicamento substituto",
-                "errors.invalidParams",
-                status.HTTP_400_BAD_REQUEST,
-            )
 
-    # the substitute is another antimicrobial
-    id_substitutes = {
-        evaluation.substituteDrug
-        for evaluation in request_data.evaluations
-        if evaluation.substituteDrug is not None
-    }
+def _validate_substitute_antimicrobials(id_substitutes: set[int]):
+    """The substitute is another antimicrobial"""
     antimicrobials = {
         id_drug
         for id_drug, _ in infection_control_repository.search_antimicrobials(
@@ -622,8 +643,6 @@ def _validate_review(
             "errors.invalidParams",
             status.HTTP_400_BAD_REQUEST,
         )
-
-    return reasons
 
 
 def _validate_segment_authorization(id_segment: int | None, user_context: User):
@@ -750,6 +769,7 @@ def _record_intervention(
         interactions=(
             [evaluation.id_substitute_drug] if evaluation.id_substitute_drug else None
         ),
+        origin_type=InterventionOriginEnum.INFECTION_CONTROL,
     )
 
 
@@ -894,6 +914,179 @@ def save_review(request_data: InfectionControlReviewRequest, user_context: User)
     )
 
     return _get_state(admission_number=admission_number, now=now)
+
+
+def _drug_targets(admission_courses: rule.AdmissionCourses) -> list[dict]:
+    """The running antimicrobials an intervention can be registered on: the
+    latest prescribed item of each ongoing course (as a review records one),
+    with what the intervention form shows and transcribes of it"""
+    latest = {
+        course.items[-1].id_prescription_drug: course.items[-1]
+        for course in admission_courses.ongoing
+    }
+    if not latest:
+        return []
+
+    rows = infection_control_repository.get_prescription_drugs_with_posology(
+        id_prescription_drugs=set(latest.keys())
+    )
+
+    targets = [
+        {
+            "idPrescriptionDrug": str(pd.id),
+            "idPrescription": str(pd.idPrescription),
+            "idDrug": str(pd.idDrug),
+            "drug": latest[pd.id].drug,
+            "dose": pd.dose,
+            "measureUnit": (
+                {"value": unit.id, "label": unit.description} if unit else None
+            ),
+            "frequency": (
+                {"value": frequency.id, "label": frequency.description}
+                if frequency
+                else None
+            ),
+            "route": pd.route,
+            "interval": pd.interval,
+            "time": prescriptionutils.timeValue(pd.interval),
+            "idSegment": pd.idSegment,
+        }
+        for pd, unit, frequency in rows
+    ]
+
+    return sorted(targets, key=lambda target: (target["drug"] or "").lower())
+
+
+def _patient_target(admission_number: int) -> dict | None:
+    """The prescription an intervention on the patient is registered on: the
+    one the screening shows for the patient now"""
+    prescription = antimicrobial_timeline_service.get_screening_prescription(
+        admission_number=admission_number
+    )
+    if prescription is None:
+        return None
+
+    return {
+        "idPrescription": str(prescription.id),
+        "idSegment": prescription.idSegment,
+    }
+
+
+@has_permission(Permission.READ_INFECTION_CONTROL)
+def list_interventions(admission_number: int):
+    """The interventions infection control registered for an admission, in a
+    review or in its intervention area, as the screening lists them (pending
+    first, then the latest first), and what a new one can be registered on:
+    the running antimicrobials and the patient"""
+    _check_feature()
+
+    admission_courses = rule.load_courses(
+        admission_number=admission_number, now=datetime.now()
+    )
+
+    return {
+        "interventions": intervention_service.get_interventions(
+            admissionNumber=admission_number, infection_control=True
+        ),
+        "targets": {
+            "drugs": _drug_targets(admission_courses),
+            "patient": _patient_target(admission_number),
+        },
+    }
+
+
+@has_permission(Permission.WRITE_INFECTION_CONTROL)
+def save_intervention(user_context: User, **intervention):
+    """Register or change, with the screening's intervention form, an
+    intervention kept by infection control (PUT /intervention with its
+    origin). A new one is on a running antimicrobial or on the patient (see
+    list_interventions); an existing one must be kept by infection control.
+    Its reasons are the ones flagged for infection control. Answers as
+    intervention_service.save_intervention"""
+    _check_feature()
+
+    id_intervention = intervention.get("id_intervention")
+    if id_intervention:
+        existing = infection_control_repository.get_intervention(id_intervention)
+        if existing is None or not intervention_service.is_infection_control(existing):
+            raise ValidationError(
+                "Registro inválido",
+                "errors.invalidRecord",
+                status.HTTP_400_BAD_REQUEST,
+            )
+        intervention_service.validate_infection_control_change(existing)
+    else:
+        intervention.update(_validate_new_target(intervention))
+
+    id_reasons = intervention.get("id_intervention_reason")
+    if not id_intervention and not id_reasons:
+        raise ValidationError(
+            "Informe o motivo da intervenção",
+            "errors.invalidParams",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    if id_reasons:
+        _get_reasons(
+            id_reasons=set(id_reasons), message="Motivo de intervenção inválido"
+        )
+
+    return intervention_service.save_intervention(
+        user_context=user_context,
+        origin_type=InterventionOriginEnum.INFECTION_CONTROL,
+        **intervention,
+    )
+
+
+def _validate_new_target(intervention: dict) -> dict:
+    """A new intervention is on the latest item of a running antimicrobial or
+    on the screening prescription of the patient; returns its target, as
+    save_intervention takes it"""
+    admission_number = intervention.get("admission_number")
+    if not admission_number:
+        raise ValidationError(
+            "Parâmetros inválidos",
+            "errors.invalidParameter",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    id_prescription_drug = str(intervention.get("id_prescription_drug") or "0")
+    if id_prescription_drug != "0":
+        targets = _drug_targets(
+            rule.load_courses(admission_number=admission_number, now=datetime.now())
+        )
+        if id_prescription_drug not in {t["idPrescriptionDrug"] for t in targets}:
+            raise ValidationError(
+                "Antimicrobiano não está em uso neste atendimento",
+                "errors.invalidParams",
+                status.HTTP_400_BAD_REQUEST,
+            )
+
+        return {
+            "id_prescription": 0,
+            "id_prescription_drug": id_prescription_drug,
+            "agg_id_prescription": None,
+        }
+
+    patient = _patient_target(admission_number)
+    if patient is None:
+        raise ValidationError(
+            "Atendimento sem prescrição para registrar a intervenção",
+            "errors.businessRules",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    if str(intervention.get("id_prescription")) != patient["idPrescription"]:
+        raise ValidationError(
+            "A intervenção no paciente é registrada na prescrição atual",
+            "errors.invalidParams",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    id_prescription = int(patient["idPrescription"])
+    return {
+        "id_prescription": id_prescription,
+        "id_prescription_drug": "0",
+        "agg_id_prescription": id_prescription,
+    }
 
 
 @has_permission(Permission.READ_INFECTION_CONTROL)
@@ -1067,6 +1260,38 @@ def _search_admissions(
         ) from e
 
 
+def _worklist_status(admission_numbers: list[int]) -> tuple[dict, dict]:
+    """The open reasons (serialized) and the earliest validity of the
+    evaluations in force of each admission: one query each"""
+    pendings_by_admission: dict[int, list] = {}
+    for pending in infection_control_repository.get_open_pendings_by_admission(
+        admission_numbers=admission_numbers
+    ):
+        pendings_by_admission.setdefault(pending.admission_number, []).append(
+            _serialize_pending(pending)
+        )
+    validity = infection_control_repository.get_earliest_validity_by_admission(
+        admission_numbers=admission_numbers
+    )
+    return pendings_by_admission, validity
+
+
+def _serialize_worklist_status(
+    admission: InfectionControlAdmission, pendings_by_admission: dict, validity: dict
+) -> dict:
+    """What a review, a manual follow or the rule changes on a worklist row"""
+    return {
+        "admissionNumber": admission.admission_number,
+        "status": admission.status,
+        "statusDate": dateutils.to_iso(admission.status_date),
+        "nextReviewDate": dateutils.to_iso(admission.next_review_date),
+        "earliestValidUntil": dateutils.to_iso(
+            validity.get(admission.admission_number)
+        ),
+        "pendings": pendings_by_admission.get(admission.admission_number, []),
+    }
+
+
 @has_permission(Permission.READ_INFECTION_CONTROL)
 def list_admissions(request_data: InfectionControlListRequest):
     """Followed admissions for the worklist: the open ones longest in their
@@ -1083,17 +1308,7 @@ def list_admissions(request_data: InfectionControlListRequest):
         statuses=statuses, request_data=request_data, now=now
     )
     admission_numbers = [row.InfectionControlAdmission.admission_number for row in rows]
-
-    pendings_by_admission: dict[int, list] = {}
-    for pending in infection_control_repository.get_open_pendings_by_admission(
-        admission_numbers=admission_numbers
-    ):
-        pendings_by_admission.setdefault(pending.admission_number, []).append(
-            _serialize_pending(pending)
-        )
-    validity = infection_control_repository.get_earliest_validity_by_admission(
-        admission_numbers=admission_numbers
-    )
+    pendings_by_admission, validity = _worklist_status(admission_numbers)
 
     admissions = []
     for row in rows:
@@ -1101,7 +1316,6 @@ def list_admissions(request_data: InfectionControlListRequest):
         patient = row.Patient
         admissions.append(
             {
-                "admissionNumber": admission.admission_number,
                 "idPatient": str(patient.idPatient) if patient else None,
                 "birthdate": dateutils.to_iso(patient.birthdate) if patient else None,
                 "gender": patient.gender if patient else None,
@@ -1112,13 +1326,9 @@ def list_admissions(request_data: InfectionControlListRequest):
                 "department": row.department,
                 # of the latest prescription-day, as the prioritization shows it
                 "globalScore": row.global_score,
-                "status": admission.status,
-                "statusDate": dateutils.to_iso(admission.status_date),
-                "nextReviewDate": dateutils.to_iso(admission.next_review_date),
-                "earliestValidUntil": dateutils.to_iso(
-                    validity.get(admission.admission_number)
+                **_serialize_worklist_status(
+                    admission, pendings_by_admission, validity
                 ),
-                "pendings": pendings_by_admission.get(admission.admission_number, []),
             }
         )
 
@@ -1130,6 +1340,29 @@ def list_admissions(request_data: InfectionControlListRequest):
         "countLimited": count > COUNT_LIMIT,
         "admissions": admissions,
     }
+
+
+@has_permission(Permission.READ_INFECTION_CONTROL)
+def list_admissions_status(request_data: InfectionControlStatusListRequest):
+    """The status of the admissions the worklist shows, without its filters
+    or joins: the worklist asks for it when it gets the focus back, so a
+    patient reviewed in another tab shows as reviewed (as the prescription
+    prioritization does with /prescriptions/status-list). The admissions not
+    followed are left out"""
+    _check_feature()
+
+    admission_numbers = list(dict.fromkeys(request_data.admissionNumbers))
+    admissions = infection_control_repository.get_admissions(
+        admission_numbers=admission_numbers
+    )
+    pendings_by_admission, validity = _worklist_status(
+        [admission.admission_number for admission in admissions]
+    )
+
+    return [
+        _serialize_worklist_status(admission, pendings_by_admission, validity)
+        for admission in admissions
+    ]
 
 
 @has_permission(Permission.INTEGRATION_UTILS)

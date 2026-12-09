@@ -17,6 +17,7 @@ from utils import aws, cryptutils, lambdautils, logger, status, stringutils
 
 @has_permission(Permission.NAV_COPY_PATIENT)
 def copy_patient(request_data: NavCopyPatientRequest, user_context: User):
+    """Copy a patient to the user's navigation schema (force: copy one already there)."""
     agg_prescription = prescription_agg_service.get_last_agg_prescription(
         admission_number=request_data.admission_number
     )
@@ -101,7 +102,15 @@ def copy_patient(request_data: NavCopyPatientRequest, user_context: User):
         "insurance": agg_prescription.insurance,
         "bed": agg_prescription.bed,
         "encrypted": True,
+        "force": request_data.force,
     }
+
+    if request_data.force:
+        logger.backend_logger.info(
+            "Navigation copy patient forced: admission %s, user %s",
+            request_data.admission_number,
+            user_context.id,
+        )
 
     lambda_client = aws.get_client("lambda", region_name=Config.NIFI_SQS_QUEUE_REGION)
     response = lambda_client.invoke(
@@ -112,7 +121,8 @@ def copy_patient(request_data: NavCopyPatientRequest, user_context: User):
 
     response_json = lambdautils.response_to_json(response)
 
-    # the origin patient was already copied to the navigation schema
+    # the origin patient was already copied to the navigation schema: the
+    # frontend asks the user to confirm and resends with force
     if response_json.get("error_code") == "PATIENT_ALREADY_IN_NAVIGATION":
         logger.backend_logger.warning(
             "Navigation copy patient: %s", response_json.get("message")
@@ -120,7 +130,12 @@ def copy_patient(request_data: NavCopyPatientRequest, user_context: User):
 
         raise ValidationError(
             "Este paciente já foi copiado para a navegação.",
-            "errors.businessRules",
+            # refused even when forced: not offered for confirmation again
+            (
+                "errors.businessRules"
+                if request_data.force
+                else "errors.patientAlreadyInNavigation"
+            ),
             status.HTTP_400_BAD_REQUEST,
         )
 

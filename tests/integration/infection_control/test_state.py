@@ -25,6 +25,7 @@ from tests.integration.infection_control.helpers import (
     _prescalc,
     _prescribe,
     _prescribe_today,
+    _review,
     _run_job,
     _set,
 )
@@ -683,3 +684,81 @@ def test_worklist_asks_for_more_filters_when_too_slow(
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.get_json()["code"] == "errors.queryTimeout"
     assert datetime.now() - started < timedelta(seconds=1)
+
+
+def _status_list(client, headers, admission_numbers):
+    """The worklist's status refresh of the given admissions"""
+    return client.post(
+        "/infection-control/admissions/status",
+        json={"admissionNumbers": admission_numbers},
+        headers=headers,
+    )
+
+
+def test_status_list_requires_permission(
+    client, viewer_headers, infection_control, admission
+):
+    """401 without READ_INFECTION_CONTROL, even with READ_PRESCRIPTION"""
+    _prescribe_today(admission)
+
+    response = _status_list(client, viewer_headers, [admission])
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_status_list_without_feature(client, infection_controller_headers, admission):
+    """400 when the schema has no infection control"""
+    response = _status_list(client, infection_controller_headers, [admission])
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+def test_status_list_follows_a_review(
+    client, infection_controller_headers, infection_control, admission
+):
+    """A patient reviewed after the worklist loaded shows as reviewed in the
+    refresh, without the worklist's filters; one not followed is left out"""
+    _prescribe_today(admission)
+
+    response = _status_list(client, infection_controller_headers, [admission])
+
+    assert response.status_code == status.HTTP_200_OK
+    rows = response.get_json()["data"]
+    assert [row["admissionNumber"] for row in rows] == [admission]
+    assert rows[0]["status"] == PENDING
+    assert [p["type"] for p in rows[0]["pendings"]] == [NEVER_REVIEWED, NO_EVALUATION]
+
+    valid_until = (datetime.now() + timedelta(days=7)).replace(microsecond=0)
+    review = _review(
+        client,
+        infection_controller_headers,
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        valid_until=valid_until.isoformat(),
+    )
+    assert review.status_code == status.HTTP_200_OK, review.get_json()
+
+    response = _status_list(
+        client, infection_controller_headers, [admission, admission, 999999999]
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    rows = response.get_json()["data"]
+    assert [row["admissionNumber"] for row in rows] == [admission]
+    assert rows[0]["status"] == REVISED
+    assert rows[0]["pendings"] == []
+    assert rows[0]["earliestValidUntil"] == valid_until.isoformat()
+
+
+def test_status_list_refuses_more_than_the_worklist_holds(
+    client, infection_controller_headers, infection_control
+):
+    """At most the worklist's limit of admissions"""
+    response = _status_list(client, infection_controller_headers, list(range(1, 502)))
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    response = _status_list(client, infection_controller_headers, [])
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.get_json()["data"] == []

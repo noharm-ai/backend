@@ -170,6 +170,13 @@ class InterventionReasonRelationTypeEnum(Enum):
     REQUIRED = 2
 
 
+class InterventionOriginEnum(Enum):
+    """Where an intervention was registered outside the prescription screening
+    (intervencao.tp_origem); null for the screening"""
+
+    INFECTION_CONTROL = 1
+
+
 class InterventionStatusEnum(Enum):
     PENDING = "s"
     REMOVED = "0"
@@ -311,6 +318,10 @@ class SubstanceTagEnum(Enum):
     # never raises the allergy alert nor the cross reactivity alert, for every
     # client (alert_service.is_allergy_alert_disabled)
     NO_ALLERGY_ALERT = "no_allergy_alert"
+    # left out of the solution total volume (DrugList.getInfusionList): its dose
+    # is not converted to ml, so it neither adds to the total nor disables it.
+    # Only the total volume: missingConvertFactor and the dose alerts are as before
+    NO_UNITCONVERSION = "no_unitconversion"
 
 
 class TagTypeEnum(Enum):

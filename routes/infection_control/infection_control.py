@@ -11,6 +11,7 @@ from models.requests.infection_control_request import (
     InfectionControlBackfillRequest,
     InfectionControlListRequest,
     InfectionControlReviewRequest,
+    InfectionControlStatusListRequest,
     ReviewExceptionsSaveRequest,
     TimelineExamsSaveRequest,
 )
@@ -176,12 +177,33 @@ def save_review():
     )
 
 
+@app_infection_control.route(
+    "/infection-control/admission/<int:admission_number>/interventions",
+    methods=["GET"],
+)
+@api_endpoint()
+def list_interventions(admission_number: int):
+    """Interventions infection control registered for an admission"""
+    return infection_control_service.list_interventions(
+        admission_number=admission_number
+    )
+
+
 @app_infection_control.route("/infection-control/admissions", methods=["POST"])
 @api_endpoint()
 def list_admissions():
     """Followed admissions for the worklist"""
     return infection_control_service.list_admissions(
         request_data=InfectionControlListRequest(**request.get_json())
+    )
+
+
+@app_infection_control.route("/infection-control/admissions/status", methods=["POST"])
+@api_endpoint()
+def list_admissions_status():
+    """The status of the given worklist admissions (lightweight refresh)"""
+    return infection_control_service.list_admissions_status(
+        request_data=InfectionControlStatusListRequest(**request.get_json())
     )
 
 

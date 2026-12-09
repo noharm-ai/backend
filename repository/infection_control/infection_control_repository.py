@@ -21,7 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import undefer
 
-from models.appendix import Department, InterventionReason
+from models.appendix import Department, Frequency, InterventionReason, MeasureUnit
 from models.enums import (
     AntimicrobialEvaluationStatusEnum,
     InfectionControlStatusEnum,
@@ -386,6 +386,37 @@ def get_evaluation_interventions(admission_number: int) -> list[Intervention]:
         .filter(Intervention.id_infection_control_evaluation != None)
         .filter(Intervention.status != "0")
         .order_by(Intervention.idIntervention)
+        .all()
+    )
+
+
+def get_intervention(id_intervention: int) -> Intervention | None:
+    """An intervention by id, whatever registered it"""
+    return db.session.get(Intervention, id_intervention)
+
+
+def get_prescription_drugs_with_posology(
+    id_prescription_drugs: set[int],
+) -> list[tuple[PrescriptionDrug, MeasureUnit | None, Frequency | None]]:
+    """Prescribed drugs with their measure unit and frequency, both from the
+    prescription's hospital (None when not mapped)"""
+    if not id_prescription_drugs:
+        return []
+
+    return (
+        db.session.query(PrescriptionDrug, MeasureUnit, Frequency)
+        .join(Prescription, Prescription.id == PrescriptionDrug.idPrescription)
+        .outerjoin(
+            MeasureUnit,
+            (MeasureUnit.id == PrescriptionDrug.idMeasureUnit)
+            & (MeasureUnit.idHospital == Prescription.idHospital),
+        )
+        .outerjoin(
+            Frequency,
+            (Frequency.id == PrescriptionDrug.idFrequency)
+            & (Frequency.idHospital == Prescription.idHospital),
+        )
+        .filter(PrescriptionDrug.id.in_(id_prescription_drugs))
         .all()
     )
 
@@ -777,6 +808,19 @@ def count_admissions(
         .subquery()
     )
     return db.session.query(func.count()).select_from(matches).scalar()
+
+
+def get_admissions(admission_numbers: list[int]) -> list[InfectionControlAdmission]:
+    """The records of several admissions, without locking them; the ones not
+    followed are left out"""
+    if not admission_numbers:
+        return []
+
+    return (
+        db.session.query(InfectionControlAdmission)
+        .filter(InfectionControlAdmission.admission_number.in_(admission_numbers))
+        .all()
+    )
 
 
 def get_open_pendings_by_admission(

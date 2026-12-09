@@ -30,6 +30,15 @@ from tests.integration.infection_control.helpers import (
     CPOE_SEGMENT,
     OTHER_DRUG,
     PATIENT_ID,
+    REASON_IC,
+    REASON_IC_ALTERNATIVE,
+    REASON_IC_INACTIVE,
+    REASON_IC_SUBSTITUTION,
+    REASON_IC_SUBSTITUTION_FLAG,
+    REASON_IC_SUSPENSION,
+    REASON_NOT_IC,
+    REASON_PARENT,
+    UNAUTHORIZED_SEGMENT,
 )
 from tests.utils.utils_test_prescription import test_counters
 
@@ -242,3 +251,104 @@ def without_multi_clinical_notes(infection_control):
     )
     yield
     _write_features(original)
+
+
+@pytest.fixture
+def reasons():
+    """Intervention reasons for the review, one of them under a parent"""
+    rows = [
+        # id, name, parent, active, suspension, substitution, relation, ic
+        (REASON_PARENT, "ZZTEST Antimicrobiano", 0, True, False, False, 0, True),
+        (REASON_IC, "ZZTEST Espectro", REASON_PARENT, True, False, False, 0, True),
+        (REASON_IC_SUSPENSION, "ZZTEST Suspender", 0, True, True, False, 0, True),
+        (REASON_NOT_IC, "ZZTEST Diluição", 0, True, False, False, 0, False),
+        (REASON_IC_INACTIVE, "ZZTEST Inativo", 0, False, False, False, 0, True),
+        (REASON_IC_SUBSTITUTION, "ZZTEST Substituir", 0, True, False, True, 2, True),
+        (REASON_IC_ALTERNATIVE, "ZZTEST Alternativa", 0, True, False, False, 1, True),
+        (REASON_IC_SUBSTITUTION_FLAG, "ZZTEST Trocar", 0, True, False, True, 0, True),
+    ]
+    for (
+        id_reason,
+        name,
+        parent,
+        active,
+        suspension,
+        substitution,
+        relation_type,
+        infection_control,
+    ) in rows:
+        session.execute(
+            text(
+                "INSERT INTO demo.motivointervencao "
+                "(idmotivointervencao, nome, idmotivomae, ativo, suspensao, "
+                "substituicao, tp_relacao, controle_infeccao) "
+                "VALUES (:id, :name, :parent, :active, :suspension, "
+                ":substitution, :relation_type, :ic)"
+            ),
+            {
+                "id": id_reason,
+                "name": name,
+                "parent": parent,
+                "active": active,
+                "suspension": suspension,
+                "substitution": substitution,
+                "relation_type": relation_type,
+                "ic": infection_control,
+            },
+        )
+    session_commit()
+
+    yield
+
+    session.execute(
+        text(
+            "DELETE FROM demo.motivointervencao "
+            "WHERE idmotivointervencao BETWEEN 30100 AND 30199"
+        )
+    )
+    session_commit()
+
+
+@pytest.fixture
+def interventions(admission):
+    """Drop the interventions written for the admission"""
+    yield
+    session.execute(
+        text(
+            "DELETE FROM demo.intervencao_audit WHERE idintervencao IN "
+            "(SELECT idintervencao FROM demo.intervencao WHERE nratendimento = :a)"
+        ),
+        {"a": admission},
+    )
+    session.execute(
+        text("DELETE FROM demo.intervencao WHERE nratendimento = :a"),
+        {"a": admission},
+    )
+    session_commit()
+
+
+@pytest.fixture
+def unauthorized_segment_antimicrobial():
+    """Flag the antimicrobial on the unauthorized segment too, so a drug moved
+    there still runs as an antimicrobial"""
+    params = {"id_drug": ANTIMICROBIAL_DRUG, "id_segment": UNAUTHORIZED_SEGMENT}
+    session.execute(
+        text(
+            "INSERT INTO demo.medatributos (fkmedicamento, idsegmento, antimicro) "
+            "VALUES (:id_drug, :id_segment, true)"
+        ),
+        params,
+    )
+    session_commit()
+
+    yield
+
+    for table in ("medatributos_audit", "medatributos"):
+        session.execute(
+            text(
+                f"DELETE FROM demo.{table} "
+                "WHERE fkmedicamento = :id_drug AND idsegmento = :id_segment"
+            ),
+            params,
+        )
+    session_commit()
