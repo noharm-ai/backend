@@ -15,6 +15,9 @@ def get_admission_antimicrobials(admission_number: int):
     the first repeats the real prescriptions and the second is not a treatment.
     A drug counts as antimicrobial when its attributes for the item's segment
     are flagged ``antimicro``.
+
+    The items are read from the admission's prescriptions, never from the
+    antimicrobial drugs (see the joins).
     """
     # the measure units (prescribed and the drug's default) may be registered
     # for another hospital only
@@ -63,15 +66,19 @@ def get_admission_antimicrobials(admission_number: int):
             default_measure_unit.measureunit_nh.label("default_measure_unit_nh"),
         )
         .join(Prescription, Prescription.id == PrescriptionDrug.idPrescription)
+        # "+ 0" (same value) keeps presmed reachable only through the
+        # admission's prescriptions: joined by the bare indexed column, the
+        # planner may start from the antimicrobial drugs instead and read every
+        # item of them in the schema's history (seconds on a long admission)
         .join(
             DrugAttributes,
             and_(
-                DrugAttributes.idDrug == PrescriptionDrug.idDrug,
+                DrugAttributes.idDrug == PrescriptionDrug.idDrug + 0,
                 DrugAttributes.idSegment
                 == func.coalesce(PrescriptionDrug.idSegment, Prescription.idSegment),
             ),
         )
-        .join(Drug, Drug.id == PrescriptionDrug.idDrug)
+        .join(Drug, Drug.id == PrescriptionDrug.idDrug + 0)
         .outerjoin(Substance, Substance.id == Drug.sctid)
         .outerjoin(Segment, Segment.id == Prescription.idSegment)
         .outerjoin(
