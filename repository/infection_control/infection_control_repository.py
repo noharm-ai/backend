@@ -377,17 +377,23 @@ def search_antimicrobials(
     return query.order_by(Drug.name, Drug.id).limit(limit).all()
 
 
-def get_evaluation_interventions(admission_number: int) -> list[Intervention]:
+def get_evaluation_interventions(
+    admission_number: int, id_evaluations: set[int] | None = None
+) -> list[Intervention]:
     """Interventions recorded by the reviews of an admission, oldest first;
-    the ones undone (status 0) are gone, as in the screening"""
-    return (
+    the ones undone (status 0) are gone, as in the screening. With
+    ``id_evaluations``, only those evaluations' interventions"""
+    query = (
         db.session.query(Intervention)
         .filter(Intervention.admissionNumber == admission_number)
         .filter(Intervention.id_infection_control_evaluation != None)
         .filter(Intervention.status != "0")
-        .order_by(Intervention.idIntervention)
-        .all()
     )
+    if id_evaluations is not None:
+        query = query.filter(
+            Intervention.id_infection_control_evaluation.in_(id_evaluations)
+        )
+    return query.order_by(Intervention.idIntervention).all()
 
 
 def get_intervention(id_intervention: int) -> Intervention | None:

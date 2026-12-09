@@ -12,10 +12,12 @@ INFECTION_CONTROL on.
 from datetime import datetime, timedelta
 
 from models.enums import InfectionControlPendingTypeEnum
+from repository.infection_control import infection_control_repository
 from tests.integration.infection_control.helpers import (
     ANTIMICROBIAL_DRUG,
     OTHER_DRUG,
     PENDING,
+    REASON_IC,
     REVISED,
     _prescribe,
     _prescalc,
@@ -30,10 +32,12 @@ from utils import status
 
 
 def _summary_url(admission_number):
+    """The summary route of an admission"""
     return f"/infection-control/admission/{admission_number}/summary"
 
 
 def _summary(client, headers, admission_number):
+    """The summary of an admission, asserting it answered"""
     response = client.get(_summary_url(admission_number), headers=headers)
     assert response.status_code == status.HTTP_200_OK
     return response.get_json()["data"]
@@ -122,6 +126,53 @@ def test_last_review_evaluations(
     ]
     assert summary["drugNames"][str(ANTIMICROBIAL_DRUG)]
     assert summary["pendings"] == []
+
+
+def test_last_review_interventions(
+    client,
+    viewer_headers,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    reasons,
+    interventions,
+    monkeypatch,
+):
+    """The interventions of the last review's evaluations, and only theirs:
+    the earlier reviews' are not even read"""
+    _prescribe_today(admission)
+    for notes in ("Primeira revisão", "Segunda revisão"):
+        response = _review(
+            client,
+            infection_controller_headers,
+            admission,
+            evaluations=[ANTIMICROBIAL_DRUG],
+            conforming=False,
+            notes=notes,
+            intervention_reasons=[REASON_IC],
+            create_intervention=True,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+
+    asked = []
+    read = infection_control_repository.get_evaluation_interventions
+
+    def spy(**kwargs):
+        """Records what the summary asks for"""
+        asked.append(kwargs.get("id_evaluations"))
+        return read(**kwargs)
+
+    monkeypatch.setattr(
+        infection_control_repository, "get_evaluation_interventions", spy
+    )
+
+    summary = _summary(client, viewer_headers, admission)
+
+    review = summary["lastReview"]
+    assert review["notes"] == "Segunda revisão"
+    evaluation_ids = {int(e["id"]) for e in review["evaluations"]}
+    assert asked == [evaluation_ids]
+    assert [len(e["interventions"]) for e in review["evaluations"]] == [1]
 
 
 def test_readers(
@@ -258,6 +309,7 @@ def test_prioritization_filter_feature_off(
 
 
 def _prescription_view(client, headers, id_prescription):
+    """The screening's view of a prescription, asserting it answered"""
     response = client.get(f"/prescriptions/{id_prescription}", headers=headers)
     assert response.status_code == status.HTTP_200_OK
     return response.get_json()["data"]

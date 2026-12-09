@@ -303,9 +303,10 @@ def get_admission_summary(admission_number: int):
     the status, the open reasons and the last review with the evaluations it
     recorded, with the names of the drugs they name.
 
-    Lighter than the admission page: it loads no course, since the screening
-    asks for it on every prescription it opens. It doesn't echo the admission
-    number: the caller already has it. READ_PRESCRIPTION reads it
+    Lighter than the admission page: it loads no course, and reads only the
+    last review. The screening reads it on demand, when the user opens the
+    CCIH details (its prescription brings only the status). It doesn't echo
+    the admission number: the caller already has it. READ_PRESCRIPTION reads it
     too (the screening's users); full mode only, without INFECTION_CONTROL it
     answers ``enabled`` False.
     """
@@ -356,8 +357,10 @@ def get_admission_summary(admission_number: int):
     )
     interventions: dict[int, list] = {}
     if evaluations:
+        # the last review's evaluations only: a long stay has many reviews
         for intervention in infection_control_repository.get_evaluation_interventions(
-            admission_number=admission_number
+            admission_number=admission_number,
+            id_evaluations={e.id for e in evaluations},
         ):
             interventions.setdefault(
                 intervention.id_infection_control_evaluation, []
