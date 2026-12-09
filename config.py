@@ -14,6 +14,10 @@ class Config:
     ENV = getenv("ENV") or NoHarmENV.DEVELOPMENT.value
     SECRET_KEY = getenv("SECRET_KEY") or "secret_key"
     ENCRYPTION_KEY = getenv("ENCRYPTION_KEY") or None
+    # derives the key of each browser's patient names cache; apart from
+    # SECRET_KEY so one can be rotated without the other
+    # (docs/agents/patient-names-cache.md)
+    NAMES_CACHE_SECRET = getenv("NAMES_CACHE_SECRET") or SECRET_KEY
     API_KEY = getenv("API_KEY") or ""
     SELF_API_URL = getenv("SELF_API_URL") or ""
     APP_URL = getenv("APP_URL")

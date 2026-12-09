@@ -2,9 +2,10 @@
 
 import re
 
-from flask import Blueprint, request
+from flask import Blueprint, after_this_request, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
+from decorators.api_endpoint_decorator import api_endpoint
 from decorators.rate_limit_decorator import rate_limited
 from models.enums import RateLimitBudgetEnum
 from models.main import User, dbSession
@@ -86,6 +87,12 @@ def auth_token():
     user = User.find(get_jwt_identity())
     dbSession.setSchema(user.schema)
 
+    @after_this_request
+    def no_store(response):
+        """Keeps the getname token out of every HTTP cache"""
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     try:
         token = name_service.generate_internal_token(user=user)
         return {"status": "success", "data": token}, status.HTTP_200_OK
@@ -97,6 +104,21 @@ def auth_token():
             "status": "error",
             "message": "Erro ao gerar token de autenticação",
         }, status.HTTP_400_BAD_REQUEST
+
+
+@app_names.route("/names/cache-key", methods=["GET"])
+@api_endpoint()
+def cache_key():
+    """Key of the browser's patient names cache (data is null for a session
+    that shows no patient name)"""
+
+    @after_this_request
+    def no_store(response):
+        """Keeps the key out of every HTTP cache, on disk or in between"""
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return name_service.get_cache_key()
 
 
 @app_names.route("/names/search/<string:term>", methods=["GET"])

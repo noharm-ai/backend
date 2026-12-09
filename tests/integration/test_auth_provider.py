@@ -283,6 +283,9 @@ def test_provider_login_issues_a_session(client, oauth_tenant, rsa_key_pair):
     assert data["logoutUrl"].endswith("/login/demo")
     # the refresh token is moved into a cookie by the route, never the body
     assert "refresh_token" not in data
+    # the answer carries the tokens and the names cache key: never cacheable
+    assert data["namesCacheKey"]
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_provider_login_reads_the_configured_claim_names(

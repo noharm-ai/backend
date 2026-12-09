@@ -30,6 +30,9 @@ own instance, the self-hosted path is the shorter one.
    - a long, random, environment-specific `SECRET_KEY`
    - `POTGRESQL_CONNECTION_STRING`
    - `ENCRYPTION_KEY` if you store encrypted fields
+   - a `NAMES_CACHE_SECRET` of its own (it falls back to `SECRET_KEY`), set
+     before the first users log in: changing it later drops every browser's
+     patient names cache once
 4. HTTPS in front of the application. Tokens travel in the `Authorization`
    header and must never cross the network in clear text.
 

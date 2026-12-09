@@ -163,6 +163,28 @@ def test_a_listed_schema_is_switched_into(client, org_manager_headers):
     assert response.get_json()["data"]["schema"] == OTHER_SCHEMA
 
 
+def test_the_switch_answers_with_the_names_cache_key_of_the_target_schema(
+    client, org_manager_headers
+):
+    """Patient ids repeat across schemas: the browser's names cache, and the key
+    it is encrypted with, are per schema. The switch hands over the target's."""
+    home = client.get("/names/cache-key", headers=org_manager_headers)
+
+    response = client.post(
+        SWITCH_URL, json={"schema": OTHER_SCHEMA}, headers=org_manager_headers
+    )
+
+    data = response.get_json()["data"]
+    assert data["namesCacheKey"] != home.get_json()["data"]
+    # the key travels in this answer: it is never cacheable either
+    assert response.headers["Cache-Control"] == "no-store"
+
+    switched = client.get(
+        "/names/cache-key", headers=make_headers(data["access_token"])
+    )
+    assert switched.get_json()["data"] == data["namesCacheKey"]
+
+
 def test_an_unlisted_schema_is_refused(client, org_manager_headers):
     """A schema the user was never listed for is rejected, configured or not [401]."""
     response = client.post(

@@ -130,6 +130,7 @@ Configuration is read from environment variables (see `config.py`).
 | `RATE_LIMIT_REDIS_CLUSTER` | `false` | `true` when the rate limit's Redis speaks the cluster protocol. Production uses ElastiCache Serverless, which supports no other client |
 | `RATE_LIMIT_REDIS_TIMEOUT` | `0.25` | Seconds the rate limit waits for Redis before letting the request through |
 | `ENCRYPTION_KEY` | — | Fernet key for sensitive data at rest |
+| `NAMES_CACHE_SECRET` | `SECRET_KEY` | Derives the key each browser encrypts its patient names cache with. Set a long random value of its own, so it and `SECRET_KEY` can be rotated apart |
 | `API_KEY` | — | Shared key for internal service-to-service calls |
 | `APP_URL` / `APP_DOMAIN` | — | Public frontend URL and cookie domain |
 | `JWT_ACCESS_TOKEN_EXPIRES` | `20` | Access token lifetime, in minutes |

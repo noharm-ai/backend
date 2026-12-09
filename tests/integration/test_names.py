@@ -21,6 +21,7 @@ and read the real ``schema_config`` row. Only the outbound boundary (``aws`` /
 the original value, so the tests are re-runnable and leave no residue.
 """
 
+import base64
 import json
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -30,8 +31,11 @@ import pytest
 import requests
 from sqlalchemy import text
 
+from config import Config
+from models.enums import FeatureEnum
+from security.role import Role
 from services import name_service
-from tests.conftest import session, session_commit
+from tests.conftest import get_access, make_headers, session, session_commit
 
 # Any patient id works: nothing about the lookup touches the local patient row.
 PATIENT_ID = 1
@@ -106,11 +110,12 @@ def no_getname_config(getname_config):
         ("get", f"/names/{PATIENT_ID}"),
         ("post", "/names"),
         ("get", "/names/auth-token"),
+        ("get", "/names/cache-key"),
         ("get", "/names/search/ana"),
     ],
 )
 def test_names_endpoints_require_authentication(client, method, url):
-    """Every /names endpoint is behind @jwt_required [401 UNAUTHORIZED]."""
+    """Every /names endpoint asks for a valid token [401 UNAUTHORIZED]."""
     response = getattr(client, method)(url)
 
     assert response.status_code == 401
@@ -258,6 +263,8 @@ def test_auth_token_is_signed_with_the_tenant_secret(
     assert claims["iss"] == "noharm"
     # short-lived by design (2 minutes)
     assert claims["exp"] > 0
+    # a token: never kept by an HTTP cache
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_auth_token_rejects_a_token_signed_with_another_secret(
@@ -287,6 +294,132 @@ def test_auth_token_without_a_secret_is_rejected(
 
     assert response.status_code == 400
     assert response.get_json()["status"] == "error"
+
+
+# --------------------------------------------------------------------------
+# cache-key — the key the browser encrypts its names cache with
+#
+# The frontend keeps the names it resolved on disk (IndexedDB), encrypted with
+# a key it holds only in memory. That key is derived here from the app secret,
+# the user and the schema: without a session there is no key, and the same
+# user gets the same key at every login, so the cache outlives the session.
+# --------------------------------------------------------------------------
+
+
+def _cache_key(client, headers):
+    """Call GET /names/cache-key and return the response."""
+    return client.get("/names/cache-key", headers=headers)
+
+
+def test_cache_key_is_an_aes_256_key_never_stored_by_http_caches(
+    client, analyst_headers
+):
+    """The key is 32 random-looking bytes, served with ``no-store``."""
+    response = _cache_key(client, analyst_headers)
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+    data = response.get_json()["data"]
+    assert len(base64.b64decode(data["key"], validate=True)) == 32
+    assert len(bytes.fromhex(data["keyId"])) == 16
+
+
+def test_cache_key_is_the_same_at_every_login(client, analyst_headers, viewer_headers):
+    """A new session, even with other roles, gets the key of the old cache."""
+    first = _cache_key(client, analyst_headers).get_json()["data"]
+    second = _cache_key(client, viewer_headers).get_json()["data"]
+
+    assert first == second
+
+
+def test_cache_key_differs_between_users(client, analyst_headers, admin_headers):
+    """One user's key does not open another user's cache."""
+    one = _cache_key(client, analyst_headers).get_json()["data"]
+    other = _cache_key(client, admin_headers).get_json()["data"]
+
+    assert one["key"] != other["key"]
+    assert one["keyId"] != other["keyId"]
+
+
+def test_cache_key_differs_between_schemas_of_the_same_user():
+    """Patient ids repeat across schemas, so each schema has its own cache."""
+    key = name_service.derive_cache_key(user_id=1, schema="demo")
+    other_schema = name_service.derive_cache_key(user_id=1, schema="zztest_other")
+
+    assert key["key"] != other_schema["key"]
+    assert key["keyId"] != other_schema["keyId"]
+    # the id names the cache on disk: it gives nothing of the key away
+    assert key["keyId"] not in base64.b64decode(key["key"]).hex()
+
+
+def test_cache_key_has_a_secret_of_its_own(monkeypatch):
+    """The JWT secret can be rotated without dropping every browser's cache,
+    and the cache secret without logging everyone out."""
+    key = name_service.derive_cache_key(user_id=1, schema="demo")
+
+    monkeypatch.setattr(Config, "SECRET_KEY", "another-jwt-secret")
+    assert name_service.derive_cache_key(user_id=1, schema="demo") == key
+
+    monkeypatch.setattr(Config, "NAMES_CACHE_SECRET", "another-cache-secret")
+    rotated = name_service.derive_cache_key(user_id=1, schema="demo")
+    assert rotated["key"] != key["key"]
+    assert rotated["keyId"] != key["keyId"]
+
+
+@pytest.mark.parametrize(
+    "role", [Role.ORGANIZATION_MANAGER.value, Role.SERVICE_INTEGRATOR.value]
+)
+def test_cache_key_is_given_to_whoever_the_login_gave_it_to(client, role):
+    """The endpoint is as open as the login: a role with none of the app's read
+    permissions is not answered 401 for the key its login handed over."""
+    login = client.post("/authenticate", json={"email": "demo", "password": "demo"})
+    headers = make_headers(get_access(client, roles=[role]))
+
+    response = _cache_key(client, headers)
+
+    assert response.status_code == 200
+    assert response.get_json()["data"] == login.get_json()["namesCacheKey"]
+
+
+@pytest.mark.parametrize(
+    "features",
+    [
+        [FeatureEnum.HIDE_NAMES.value],
+        [FeatureEnum.DISABLE_GETNAME.value],
+        ["OTHER", FeatureEnum.HIDE_NAMES.value, FeatureEnum.DISABLE_GETNAME.value],
+    ],
+)
+def test_a_session_that_shows_no_names_gets_no_cache_key(features):
+    """Its user and schema are those of a session that does show them: with
+    the same key it would open the cache holding the real names."""
+    assert (
+        name_service.session_cache_key(user_id=1, schema="demo", features=features)
+        is None
+    )
+
+
+@pytest.mark.parametrize("features", [None, [], ["OTHER"]])
+def test_any_other_session_gets_the_cache_key(features):
+    """No session features, or others, change nothing."""
+    assert name_service.session_cache_key(
+        user_id=1, schema="demo", features=features
+    ) == name_service.derive_cache_key(user_id=1, schema="demo")
+
+
+def test_login_answers_with_the_cache_key(client, analyst_headers):
+    """The login hands the key over, so the app need not ask for it."""
+    response = client.post(
+        "/authenticate", json={"email": "demo", "password": "demo"}
+    )
+
+    assert response.status_code == 200
+    assert (
+        response.get_json()["namesCacheKey"]
+        == _cache_key(client, analyst_headers).get_json()["data"]
+    )
+    # the key travels in this answer: it is never cacheable either
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 # --------------------------------------------------------------------------

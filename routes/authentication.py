@@ -19,6 +19,13 @@ from utils import sessionutils, status
 app_auth = Blueprint("app_auth", __name__)
 
 
+def _no_store(response):
+    """Marks an answer that carries tokens as never cacheable: the logins (with
+    the key of the browser's names cache, docs/agents/patient-names-cache.md)
+    and the token refresh"""
+    response.headers["Cache-Control"] = "no-store"
+
+
 @app_auth.route("/switch-schema", methods=["GET"])
 @api_endpoint()
 def get_switch_schema_data():
@@ -47,7 +54,9 @@ def switch_schema():
 
     @after_this_request
     def after_auth(response):
+        """Sets the refresh cookie and keeps the answer out of HTTP caches"""
         set_refresh_cookies(response, refresh_token)
+        _no_store(response)
 
         return response
 
@@ -79,7 +88,9 @@ def auth():
 
     @after_this_request
     def after_auth(response):
+        """Sets the refresh cookie and keeps the answer out of HTTP caches"""
         set_refresh_cookies(response, refresh_token)
+        _no_store(response)
 
         return response
 
@@ -113,7 +124,9 @@ def auth_provider():
 
     @after_this_request
     def after_auth_provider(response):
+        """Sets the refresh cookie and keeps the answer out of HTTP caches"""
         set_refresh_cookies(response, refresh_token)
+        _no_store(response)
         return response
 
     return sessionutils.tryCommit(db, auth_data)
@@ -153,6 +166,13 @@ def get_auth_provider(schema):
 def refreshToken():
     current_user = get_jwt_identity()
     current_claims = get_jwt()
+
+    @after_this_request
+    def after_refresh(response):
+        """Keeps the new access token out of HTTP caches"""
+        _no_store(response)
+
+        return response
 
     try:
         result = auth_service.refresh_token(
