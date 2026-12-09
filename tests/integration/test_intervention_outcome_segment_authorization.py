@@ -297,7 +297,7 @@ class TestInfectionControlIntervention:
         _move_drug(id_prescription_drug, UNAUTHORIZED_SEGMENT)
         session.execute(
             text(
-                "UPDATE demo.intervencao SET fkci_avaliacao_atm = :ev "
+                "UPDATE demo.intervencao SET fkci_avaliacao_atm = :ev, tp_origem = 1 "
                 "WHERE idintervencao = :id"
             ),
             {"ev": MISSING_ID, "id": id_intervention},
@@ -318,7 +318,7 @@ class TestInfectionControlIntervention:
         _move_drug(id_prescription_drug, UNAUTHORIZED_SEGMENT)
         session.execute(
             text(
-                "UPDATE demo.intervencao SET fkci_avaliacao_atm = :ev "
+                "UPDATE demo.intervencao SET fkci_avaliacao_atm = :ev, tp_origem = 1 "
                 "WHERE idintervencao = :id"
             ),
             {"ev": MISSING_ID, "id": id_intervention},

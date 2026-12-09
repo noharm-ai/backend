@@ -500,21 +500,16 @@ def add_multiple_interventions(
 
 
 def is_infection_control(intervention: Intervention) -> bool:
-    """Registered by infection control: from its intervention area (tp_origem)
-    or by a review (the ones a review recorded before tp_origem have only the
-    evaluation)"""
-    return (
-        intervention.origin_type == InterventionOriginEnum.INFECTION_CONTROL.value
-        or intervention.id_infection_control_evaluation is not None
-    )
+    """Registered by infection control (tp_origem), from its intervention area
+    or by a review (the older ones were backfilled)"""
+    return intervention.origin_type == InterventionOriginEnum.INFECTION_CONTROL.value
 
 
 def infection_control_clause():
     """is_infection_control as a filter; never null, so it can be negated"""
-    return or_(
+    return (
         func.coalesce(Intervention.origin_type, 0)
-        == InterventionOriginEnum.INFECTION_CONTROL.value,
-        Intervention.id_infection_control_evaluation != None,
+        == InterventionOriginEnum.INFECTION_CONTROL.value
     )
 
 
