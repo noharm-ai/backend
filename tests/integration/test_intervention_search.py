@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from models.prescription import Intervention
+from models.enums import InterventionOriginEnum
 from tests.conftest import session, session_commit
 from tests.utils.utils_test_prescription import (
     create_prescription,
@@ -96,6 +97,12 @@ def _add_intervention(
     intervention.economy_type = economy_type
     intervention.economy_day_value_manual = False
     intervention.id_infection_control_evaluation = id_infection_control_evaluation
+    # a review's intervention is marked with tp_origem too (older ones backfilled)
+    intervention.origin_type = (
+        InterventionOriginEnum.INFECTION_CONTROL.value
+        if id_infection_control_evaluation
+        else None
+    )
 
     session.add(intervention)
 

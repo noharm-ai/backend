@@ -431,6 +431,7 @@ class TestInterventionReport:
                         prescriber=["Fulano Beltrano"],
                         insurance=["Convenio Teste"],
                         reason=["1"],
+                        infection_control=True,
                     )
                 )
 
@@ -447,6 +448,7 @@ class TestInterventionReport:
             "prescriber": ["Fulano Beltrano"],
             "insurance": ["Convenio Teste"],
             "reason": ["1"],
+            "infection_control": True,
         }
 
     def test_normalises_empty_filters_to_none(self):
@@ -474,6 +476,19 @@ class TestInterventionReport:
         assert payload["prescriber"] is None
         assert payload["insurance"] is None
         assert payload["reason"] is None
+        assert payload["infection_control"] is None
+
+    def test_sends_infection_control_false(self):
+        """O filtro de controle de infecção falso (só as outras) é enviado como False, não None"""
+        with lambda_answering({}) as lambda_client:
+            with acting_as(REPORT_ROLES):
+                reports_consolidated_service.get_intervention_report(
+                    request_data=InterventionReportRequest(
+                        year=2026, infection_control=False
+                    )
+                )
+
+        assert sent_payload(lambda_client)["infection_control"] is False
 
     def test_propagates_a_lambda_error(self):
         """Erro devolvido pela lambda interrompe o relatório"""

@@ -51,6 +51,9 @@ class InterventionReportRequest(BaseModel):
     prescriber: Optional[list[str]] = None
     insurance: Optional[list[str]] = None
     reason: Optional[list[str]] = None
+    # true: only the interventions registered by infection control, false: only
+    # the others, null: all
+    infection_control: Optional[bool] = None
 
 
 class InfectionControlReportRequest(BaseModel):

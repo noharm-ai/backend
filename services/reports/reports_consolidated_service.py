@@ -150,6 +150,7 @@ def get_intervention_report(
         "prescriber": request_data.prescriber if request_data.prescriber else None,
         "insurance": request_data.insurance if request_data.insurance else None,
         "reason": request_data.reason if request_data.reason else None,
+        "infection_control": request_data.infection_control,
     }
 
     return _invoke_report_lambda(payload=payload, report_name="intervention")
