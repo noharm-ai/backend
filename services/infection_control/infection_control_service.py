@@ -304,19 +304,19 @@ def get_admission_summary(admission_number: int):
     recorded, with the names of the drugs they name.
 
     Lighter than the admission page: it loads no course, since the screening
-    asks for it on every prescription it opens. READ_PRESCRIPTION reads it
+    asks for it on every prescription it opens. It doesn't echo the admission
+    number: the caller already has it. READ_PRESCRIPTION reads it
     too (the screening's users); full mode only, without INFECTION_CONTROL it
     answers ``enabled`` False.
     """
     if not feature_service.has_feature(FeatureEnum.INFECTION_CONTROL):
-        return {"enabled": False, "admissionNumber": admission_number}
+        return {"enabled": False}
 
     admission = infection_control_repository.get_admission(
         admission_number=admission_number
     )
     summary = {
         "enabled": True,
-        "admissionNumber": admission_number,
         "followed": admission is not None,
         "status": None,
         "statusDate": None,

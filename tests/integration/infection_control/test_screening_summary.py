@@ -148,10 +148,7 @@ def test_readers(
 
 def test_feature_off(client, viewer_headers, admission):
     """Without INFECTION_CONTROL there is nothing to show"""
-    assert _summary(client, viewer_headers, admission) == {
-        "enabled": False,
-        "admissionNumber": admission,
-    }
+    assert _summary(client, viewer_headers, admission) == {"enabled": False}
 
 
 def _prioritization(client, headers, agg=True, **filters):
