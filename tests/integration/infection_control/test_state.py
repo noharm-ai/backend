@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
+from models.enums import AntimicrobialEvaluationStatusEnum
 from models.main import db
 from services.infection_control import infection_control_service
 from tests.conftest import session, session_commit
@@ -22,6 +23,7 @@ from tests.integration.infection_control.helpers import (
     REVISED,
     SCHEDULED_DATE,
     _day,
+    _evaluations,
     _prescalc,
     _prescribe,
     _prescribe_today,
@@ -748,6 +750,87 @@ def test_status_list_follows_a_review(
     assert rows[0]["status"] == REVISED
     assert rows[0]["pendings"] == []
     assert rows[0]["earliestValidUntil"] == valid_until.isoformat()
+
+
+def test_earliest_validity_skips_one_over_after_its_course_stopped(
+    client,
+    infection_controller_headers,
+    infection_control,
+    second_antimicrobial,
+    admission,
+):
+    """An evaluation recorded with a validity already over, of a course that
+    stopped before it (kept only for the gap tolerance), stays in force but
+    doesn't set the worklist's earliest validity"""
+    now = datetime.now()
+    # the drug stopped 2 hours ago: the course runs on for the gap tolerance
+    _prescalc(
+        _prescribe(
+            admission,
+            _day(-2),
+            now - timedelta(hours=2),
+            drugs=[ANTIMICROBIAL_DRUG],
+        )
+    )
+    _prescalc(_prescribe(admission, _day(-1), _day(1), drugs=[OTHER_DRUG]))
+    _run_job(admission)
+
+    over = (now - timedelta(hours=1)).replace(microsecond=0)
+    review = _review(
+        client,
+        infection_controller_headers,
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        valid_from=_day(-2).isoformat(),
+        valid_until=over.isoformat(),
+    )
+    assert review.status_code == status.HTTP_200_OK, review.get_json()
+    valid_until = (now + timedelta(days=3)).replace(microsecond=0)
+    review = _review(
+        client,
+        infection_controller_headers,
+        admission,
+        evaluations=[OTHER_DRUG],
+        valid_until=valid_until.isoformat(),
+    )
+    assert review.status_code == status.HTTP_200_OK, review.get_json()
+
+    # the evaluation of the stopped drug is still in force: the filter, not
+    # the rule, leaves it out
+    assert [
+        e["tp_status"]
+        for e in _evaluations(admission)
+        if e["fkmedicamento"] == ANTIMICROBIAL_DRUG
+    ] == [AntimicrobialEvaluationStatusEnum.ACTIVE.value]
+
+    response = _status_list(client, infection_controller_headers, [admission])
+
+    rows = response.get_json()["data"]
+    assert rows[0]["status"] == REVISED
+    assert rows[0]["earliestValidUntil"] == valid_until.isoformat()
+
+
+def test_earliest_validity_keeps_one_over_while_the_drug_runs(
+    client, infection_controller_headers, infection_control, admission
+):
+    """A validity over while the drug is still prescribed past it is the
+    worklist's earliest validity"""
+    _prescribe_today(admission)
+
+    over = (datetime.now() - timedelta(hours=1)).replace(microsecond=0)
+    review = _review(
+        client,
+        infection_controller_headers,
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        valid_from=_day(-1).isoformat(),
+        valid_until=over.isoformat(),
+    )
+    assert review.status_code == status.HTTP_200_OK, review.get_json()
+
+    response = _status_list(client, infection_controller_headers, [admission])
+
+    assert response.get_json()["data"][0]["earliestValidUntil"] == over.isoformat()
 
 
 def test_status_list_refuses_more_than_the_worklist_holds(

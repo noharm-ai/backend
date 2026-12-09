@@ -866,22 +866,23 @@ def get_open_pendings_by_admission(
     )
 
 
-def get_earliest_validity_by_admission(admission_numbers: list[int]) -> dict:
-    """The earliest valid-until date among the active evaluations of each admission"""
+def get_active_validities(admission_numbers: list[int]) -> list:
+    """The drug, course start and validity of the active evaluations of the
+    given admissions: the worklist picks the earliest validity that matters"""
     if not admission_numbers:
-        return {}
+        return []
 
-    rows = (
+    return (
         db.session.query(
             AntimicrobialEvaluation.admission_number,
-            func.min(AntimicrobialEvaluation.valid_until),
+            AntimicrobialEvaluation.id_drug,
+            AntimicrobialEvaluation.course_start,
+            AntimicrobialEvaluation.valid_until,
         )
         .filter(AntimicrobialEvaluation.admission_number.in_(admission_numbers))
         .filter(
             AntimicrobialEvaluation.status
             == AntimicrobialEvaluationStatusEnum.ACTIVE.value
         )
-        .group_by(AntimicrobialEvaluation.admission_number)
         .all()
     )
-    return {admission_number: valid_until for admission_number, valid_until in rows}

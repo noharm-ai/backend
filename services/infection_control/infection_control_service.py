@@ -1360,9 +1360,67 @@ def _search_admissions(
         ) from e
 
 
-def _worklist_status(admission_numbers: list[int]) -> tuple[dict, dict]:
+def _naive_datetime(value) -> datetime | None:
+    """A naive datetime read from an `indicadores` value, None when it can't
+    be read (missing, malformed or with an offset)"""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is None else None
+
+
+def _validity_over_after_course(
+    *,
+    id_drug: int,
+    course_start: datetime,
+    valid_until: datetime,
+    features: dict | None,
+    recalculated_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """Whether an evaluation's validity is over and its course stopped being
+    prescribed before it: the drug never ran past the validity, so it opens no
+    expired reason and its date tells nothing to the worklist. The evaluation
+    stays in force until the course leaves the gap tolerance.
+
+    It reads the course end the rule last kept in `indicadores`, which moves
+    only when the rule runs (prescalc doesn't queue an ordinary renewal), so
+    it is trusted only when that run came once the validity was over
+    (`recalculated_at`): an earlier run can't tell a renewal that carries the
+    drug past it. The course is the drug's latest one starting by the
+    evaluated course start. A course not found, without `end` (an open-ended
+    CPOE order, or kept before `end` existed) or with a date that can't be
+    read counts as running"""
+    if valid_until > now or recalculated_at is None or recalculated_at < valid_until:
+        return False
+
+    course = None
+    latest_start = None
+    for candidate in (features or {}).get("courses") or []:
+        if candidate.get("idDrug") != id_drug:
+            continue
+        start = _naive_datetime(candidate.get("start"))
+        # a later course of the drug is not the one evaluated
+        if start is None or start > course_start:
+            continue
+        if latest_start is None or start > latest_start:
+            course, latest_start = candidate, start
+
+    if course is None:
+        return False
+
+    end = _naive_datetime(course.get("end"))
+    return end is not None and valid_until >= end
+
+
+def _worklist_status(
+    admissions: list[InfectionControlAdmission], now: datetime
+) -> tuple[dict, dict]:
     """The open reasons (serialized) and the earliest validity of the
-    evaluations in force of each admission: one query each"""
+    evaluations in force of each admission (leaving out a validity over on a
+    course that stopped before it): one query each"""
+    admission_numbers = [admission.admission_number for admission in admissions]
     pendings_by_admission: dict[int, list] = {}
     for pending in infection_control_repository.get_open_pendings_by_admission(
         admission_numbers=admission_numbers
@@ -1370,9 +1428,27 @@ def _worklist_status(admission_numbers: list[int]) -> tuple[dict, dict]:
         pendings_by_admission.setdefault(pending.admission_number, []).append(
             _serialize_pending(pending)
         )
-    validity = infection_control_repository.get_earliest_validity_by_admission(
+
+    admissions_by_number = {
+        admission.admission_number: admission for admission in admissions
+    }
+    validity: dict[int, datetime] = {}
+    for row in infection_control_repository.get_active_validities(
         admission_numbers=admission_numbers
-    )
+    ):
+        if _validity_over_after_course(
+            id_drug=row.id_drug,
+            course_start=row.course_start,
+            valid_until=row.valid_until,
+            features=admissions_by_number[row.admission_number].features,
+            recalculated_at=admissions_by_number[row.admission_number].recalculated_at,
+            now=now,
+        ):
+            continue
+        earliest = validity.get(row.admission_number)
+        if earliest is None or row.valid_until < earliest:
+            validity[row.admission_number] = row.valid_until
+
     return pendings_by_admission, validity
 
 
@@ -1407,8 +1483,9 @@ def list_admissions(request_data: InfectionControlListRequest):
     rows, count = _search_admissions(
         statuses=statuses, request_data=request_data, now=now
     )
-    admission_numbers = [row.InfectionControlAdmission.admission_number for row in rows]
-    pendings_by_admission, validity = _worklist_status(admission_numbers)
+    pendings_by_admission, validity = _worklist_status(
+        [row.InfectionControlAdmission for row in rows], now
+    )
 
     admissions = []
     for row in rows:
@@ -1455,9 +1532,7 @@ def list_admissions_status(request_data: InfectionControlStatusListRequest):
     admissions = infection_control_repository.get_admissions(
         admission_numbers=admission_numbers
     )
-    pendings_by_admission, validity = _worklist_status(
-        [admission.admission_number for admission in admissions]
-    )
+    pendings_by_admission, validity = _worklist_status(admissions, datetime.now())
 
     return [
         _serialize_worklist_status(admission, pendings_by_admission, validity)
