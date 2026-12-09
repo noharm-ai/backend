@@ -298,6 +298,104 @@ def get_admission_state(admission_number: int):
     return _get_follow_up(admission_number=admission_number, now=datetime.now())
 
 
+@has_permission(Permission.READ_PRESCRIPTION, Permission.READ_INFECTION_CONTROL)
+def get_admission_summary(admission_number: int):
+    """Where an admission stands in the infection control, for the screening:
+    the status, the open reasons and the last review with the evaluations it
+    recorded, with the names of the drugs they name.
+
+    Lighter than the admission page: it loads no course, and reads only the
+    last review. The screening reads it on demand, when the user opens the
+    CCIH details (its prescription brings only the status). It doesn't echo
+    the admission number: the caller already has it. READ_PRESCRIPTION reads it
+    too (the screening's users); full mode only, without INFECTION_CONTROL it
+    answers ``enabled`` False.
+    """
+    if not feature_service.has_feature(FeatureEnum.INFECTION_CONTROL):
+        return {"enabled": False}
+
+    admission = infection_control_repository.get_admission(
+        admission_number=admission_number
+    )
+    summary = {
+        "enabled": True,
+        "followed": admission is not None,
+        "status": None,
+        "statusDate": None,
+        "nextReviewDate": None,
+        "pendings": [],
+        "lastReview": None,
+        "drugNames": {},
+    }
+    if admission is None:
+        return summary
+
+    pendings = infection_control_repository.get_open_pendings(
+        admission_number=admission_number
+    )
+    review = infection_control_repository.get_last_review(
+        admission_number=admission_number
+    )
+    evaluations = (
+        infection_control_repository.get_review_evaluations(id_review=review.id)
+        if review
+        else []
+    )
+
+    names = user_repository.get_user_names(
+        ({review.created_by} if review else set()) | {e.created_by for e in evaluations}
+    )
+    reason_names = {
+        reason.id: _reason_name(reason, parent_name)
+        for reason, parent_name in infection_control_repository.get_intervention_reasons(
+            {r for e in evaluations for r in e.id_intervention_reasons or []}
+        )
+    }
+    drug_names = infection_control_repository.get_drug_names(
+        {e.id_drug for e in evaluations}
+        | {e.id_substitute_drug for e in evaluations if e.id_substitute_drug}
+        | {p.id_drug for p in pendings if p.id_drug}
+    )
+    interventions: dict[int, list] = {}
+    if evaluations:
+        # the last review's evaluations only: a long stay has many reviews
+        for intervention in infection_control_repository.get_evaluation_interventions(
+            admission_number=admission_number,
+            id_evaluations={e.id for e in evaluations},
+        ):
+            interventions.setdefault(
+                intervention.id_infection_control_evaluation, []
+            ).append(intervention)
+
+    summary.update(
+        {
+            "status": admission.status,
+            "statusDate": dateutils.to_iso(admission.status_date),
+            "nextReviewDate": dateutils.to_iso(admission.next_review_date),
+            "pendings": [_serialize_pending(p) for p in pendings],
+            "lastReview": (
+                {
+                    "id": str(review.id),
+                    "notes": review.notes,
+                    "nextReviewDate": dateutils.to_iso(review.next_review_date),
+                    "createdAt": dateutils.to_iso(review.created_at),
+                    "createdBy": names.get(review.created_by),
+                    "evaluations": [
+                        _serialize_evaluation(
+                            e, names, reason_names, interventions, drug_names
+                        )
+                        for e in evaluations
+                    ],
+                }
+                if review
+                else None
+            ),
+            "drugNames": drug_names,
+        }
+    )
+    return summary
+
+
 @has_permission(Permission.READ_INFECTION_CONTROL)
 def get_admission_view(admission_number: int, user_context: User):
     """The infection control page of an admission: the antimicrobial timeline
@@ -522,10 +620,12 @@ def _validate_review(
             # a moved start means the form was loaded before the course
             # changed: reloading fixes it; otherwise it is the user's validity
             raise ValidationError(
-                "A validade da avaliação termina antes do início do tratamento; "
-                "recarregue a revisão"
-                if start_moved
-                else "A validade da avaliação deve terminar depois do início do tratamento",
+                (
+                    "A validade da avaliação termina antes do início do tratamento; "
+                    "recarregue a revisão"
+                    if start_moved
+                    else "A validade da avaliação deve terminar depois do início do tratamento"
+                ),
                 "errors.invalidParams",
                 status.HTTP_400_BAD_REQUEST,
             )
@@ -1202,9 +1302,9 @@ def follow_admission(admission_number: int, user_context: User):
         admission_number=admission_number
     )
     _validate_segment_authorization(
-        id_segment=last_prescription.Prescription.idSegment
-        if last_prescription
-        else None,
+        id_segment=(
+            last_prescription.Prescription.idSegment if last_prescription else None
+        ),
         user_context=user_context,
     )
 

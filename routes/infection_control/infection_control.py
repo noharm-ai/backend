@@ -49,6 +49,17 @@ def get_admission_state(admission_number: int):
 
 
 @app_infection_control.route(
+    "/infection-control/admission/<int:admission_number>/summary", methods=["GET"]
+)
+@api_endpoint()
+def get_admission_summary(admission_number: int):
+    """Status and last review of an admission, for the screening"""
+    return infection_control_service.get_admission_summary(
+        admission_number=admission_number
+    )
+
+
+@app_infection_control.route(
     "/infection-control/admission/<int:admission_number>/cultures", methods=["GET"]
 )
 @api_endpoint()

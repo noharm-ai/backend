@@ -153,6 +153,9 @@ def _build_prioritization_request(args: MultiDict) -> PrioritizationRequest:
         substanceClasses=args.getlist("substanceClasses[]"),
         patientStatus=args.get("patientStatus", None),
         patientReviewType=to_optional_int(args.get("patientReviewType")),
+        infection_control_status=to_int_list(
+            args.getlist("infectionControlStatus[]")
+        ),
         prescriber=args.get("prescriber", None),
         diff=to_optional_bool(args.get("diff")),
         pending_interventions=to_optional_bool(

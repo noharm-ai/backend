@@ -377,17 +377,23 @@ def search_antimicrobials(
     return query.order_by(Drug.name, Drug.id).limit(limit).all()
 
 
-def get_evaluation_interventions(admission_number: int) -> list[Intervention]:
+def get_evaluation_interventions(
+    admission_number: int, id_evaluations: set[int] | None = None
+) -> list[Intervention]:
     """Interventions recorded by the reviews of an admission, oldest first;
-    the ones undone (status 0) are gone, as in the screening"""
-    return (
+    the ones undone (status 0) are gone, as in the screening. With
+    ``id_evaluations``, only those evaluations' interventions"""
+    query = (
         db.session.query(Intervention)
         .filter(Intervention.admissionNumber == admission_number)
         .filter(Intervention.id_infection_control_evaluation != None)
         .filter(Intervention.status != "0")
-        .order_by(Intervention.idIntervention)
-        .all()
     )
+    if id_evaluations is not None:
+        query = query.filter(
+            Intervention.id_infection_control_evaluation.in_(id_evaluations)
+        )
+    return query.order_by(Intervention.idIntervention).all()
 
 
 def get_intervention(id_intervention: int) -> Intervention | None:
@@ -436,6 +442,28 @@ def get_reviews(admission_number: int) -> list[InfectionControlReview]:
         db.session.query(InfectionControlReview)
         .filter(InfectionControlReview.admission_number == admission_number)
         .order_by(InfectionControlReview.created_at.desc())
+        .all()
+    )
+
+
+def get_last_review(admission_number: int) -> InfectionControlReview | None:
+    """The latest review of an admission"""
+    return (
+        db.session.query(InfectionControlReview)
+        .filter(InfectionControlReview.admission_number == admission_number)
+        .order_by(
+            InfectionControlReview.created_at.desc(), InfectionControlReview.id.desc()
+        )
+        .first()
+    )
+
+
+def get_review_evaluations(id_review: int) -> list[AntimicrobialEvaluation]:
+    """The evaluations a review recorded, in the order they were saved"""
+    return (
+        db.session.query(AntimicrobialEvaluation)
+        .filter(AntimicrobialEvaluation.id_review == id_review)
+        .order_by(AntimicrobialEvaluation.created_at, AntimicrobialEvaluation.id)
         .all()
     )
 
@@ -593,8 +621,7 @@ def _active_course_conditions(now: datetime) -> list:
             value["end"].astext.is_(None),
             value["end"].astext.cast(DateTime) > now,
         ),
-        lambda value: func.coalesce(value["reviewRequired"].as_boolean(), True)
-        == True,
+        lambda value: func.coalesce(value["reviewRequired"].as_boolean(), True) == True,
     ]
 
 

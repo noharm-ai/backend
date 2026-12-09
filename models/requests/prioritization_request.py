@@ -23,6 +23,10 @@ class PrioritizationRequest(BaseModel):
     substances: list[int] = Field(default_factory=list)
     substanceClasses: list[str] = Field(default_factory=list)
     patientReviewType: Optional[int] = None
+    # infection control status of the admission (InfectionControlStatusEnum);
+    # 0 is an admission the infection control doesn't follow. Patient
+    # prioritization of a schema with INFECTION_CONTROL only
+    infection_control_status: list[int] = Field(default_factory=list)
     drugAttributes: list[str] = Field(default_factory=list)
     idPatient: list[int] = Field(default_factory=list)
     intervals: list[str] = Field(default_factory=list)
