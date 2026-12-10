@@ -646,19 +646,29 @@ def _validate_review(
 
         _validate_indication(evaluation)
 
-        # a non-conformity is given its reasons, and may record an intervention
-        if evaluation.conforming and (
-            evaluation.interventionReasons or evaluation.createIntervention
+        # a non-conformity is given its reasons, and may record an intervention;
+        # a conforming evaluation has reasons only for the intervention it
+        # chooses to record (optional, and rarer)
+        if (
+            evaluation.conforming
+            and evaluation.interventionReasons
+            and not evaluation.createIntervention
         ):
             raise ValidationError(
-                "Avaliação conforme não tem motivo de não conformidade",
+                "Avaliação conforme só tem motivo ao registrar intervenção",
                 "errors.invalidParams",
                 status.HTTP_400_BAD_REQUEST,
             )
 
-        if not evaluation.conforming and not evaluation.interventionReasons:
+        if not evaluation.interventionReasons and (
+            not evaluation.conforming or evaluation.createIntervention
+        ):
             raise ValidationError(
-                "Informe o motivo da não conformidade",
+                (
+                    "Informe o motivo da intervenção"
+                    if evaluation.conforming
+                    else "Informe o motivo da não conformidade"
+                ),
                 "errors.invalidParams",
                 status.HTTP_400_BAD_REQUEST,
             )
@@ -669,7 +679,7 @@ def _validate_review(
             for evaluation in request_data.evaluations
             for id_reason in evaluation.interventionReasons
         },
-        message="Motivo de não conformidade inválido",
+        message="Motivo de intervenção inválido",
     )
 
     for evaluation in request_data.evaluations:
@@ -842,7 +852,8 @@ def _record_intervention(
     id_department: int | None,
     user_context: User,
 ):
-    """Record the non-conformity as an intervention on the drug, as the
+    """Record an intervention on the drug with the evaluation's reasons (a
+    non-conformity's, or the ones a conforming evaluation gave it), as the
     prescription screening would, kept by infection control"""
     # a record of the past would land on the drug prescribed now
     if evaluation.closing_type == AntimicrobialEvaluationClosingEnum.RETROACTIVE.value:

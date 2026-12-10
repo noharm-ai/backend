@@ -240,7 +240,8 @@ def test_non_conformity_requires_reason(
 def test_conforming_takes_no_reason(
     client, infection_control, admission, reasons, interventions, extra
 ):
-    """400 for reasons or an intervention on a conforming evaluation"""
+    """400 for reasons without an intervention, or an intervention without
+    reasons, on a conforming evaluation"""
     _prescribe_today(admission)
 
     response = _review(
@@ -253,6 +254,76 @@ def test_conforming_takes_no_reason(
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert _evaluations(admission) == []
+
+
+def test_conforming_records_intervention(
+    client, infection_control, admission, reasons, interventions
+):
+    """A conforming evaluation may record an intervention too, optional: with
+    its reasons, kept on the evaluation, and the notes; the substitute goes
+    along as for a non-conformity"""
+    id_prescription = _prescribe_today(admission)
+
+    response = _review(
+        client,
+        _as(client, Role.INFECTION_CONTROLLER),
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        intervention_reasons=[REASON_IC_SUBSTITUTION],
+        substitute_drug=SUBSTITUTE_DRUG,
+        create_intervention=True,
+        evaluation_notes="Adequado; sugerir via oral em 48h",
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    (evaluation,) = _evaluations(admission)
+    assert evaluation["conforme"] is True
+    assert evaluation["idmotivointervencao"] == [REASON_IC_SUBSTITUTION]
+    assert evaluation["fkmedicamento_substituto"] == SUBSTITUTE_DRUG
+    (intervention,) = _interventions(admission)
+    assert intervention["fkpresmed"] == int(f"{id_prescription}001")
+    assert intervention["fkci_avaliacao_atm"] == evaluation["idci_avaliacao_atm"]
+    assert intervention["idmotivointervencao"] == [REASON_IC_SUBSTITUTION]
+    assert intervention["interacoes"] == [SUBSTITUTE_DRUG]
+    assert intervention["observacao"] == "Adequado; sugerir via oral em 48h"
+    assert intervention["status"] == "s"
+    assert intervention["tp_origem"] == 1
+
+    served = response.get_json()["data"]["courses"][0]["evaluation"]
+    assert served["conforming"] is True
+    assert [r["id"] for r in served["interventionReasons"]] == [REASON_IC_SUBSTITUTION]
+    assert served["interventions"] == [
+        {"id": str(intervention["idintervencao"]), "status": "s"}
+    ]
+
+
+def test_retroactive_conforming_records_no_intervention(
+    client, infection_control, admission, reasons, interventions
+):
+    """400 for an intervention on a conforming record of the past, as for a
+    non-conformity"""
+    _prescribe_today(admission)
+    _review(
+        client,
+        _as(client, Role.INFECTION_CONTROLLER),
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+    )
+
+    response = _review(
+        client,
+        _as(client, Role.INFECTION_CONTROLLER),
+        admission,
+        evaluations=[ANTIMICROBIAL_DRUG],
+        valid_from=_day(-1).isoformat(),
+        valid_until=(_day(-1) + timedelta(hours=2)).isoformat(),
+        intervention_reasons=[REASON_IC],
+        create_intervention=True,
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert len(_evaluations(admission)) == 1
+    assert _interventions(admission) == []
 
 
 @pytest.mark.parametrize("id_reason", [REASON_NOT_IC, REASON_IC_INACTIVE, 30199])
