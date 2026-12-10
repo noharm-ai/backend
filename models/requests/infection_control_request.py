@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, Field
+from pydantic_core import PydanticCustomError
 
 from models.infection_control_config import (
     MAX_REVIEW_EXCEPTIONS,
@@ -109,7 +110,9 @@ def _unique_order_keys(order: list[WorklistOrderRequest]):
     """Refuses an order with the same key twice"""
     keys = [item.by for item in order]
     if len(keys) != len(set(keys)):
-        raise ValueError("each order key at most once")
+        # a custom error: a ValueError would put the exception itself in the
+        # error's context, which the 400 answer can't serialize
+        raise PydanticCustomError("unique_order_keys", "each order key at most once")
     return order
 
 
