@@ -30,6 +30,12 @@ SECRETS = {
         "host": "replica.example.com",
         "port": "5432",
     },
+    "test/app": {
+        "SECRET_KEY": "jwt-from-secret",
+        "ENCRYPTION_KEY": "fernet-from-secret",
+        "MAIL_PASSWORD": "mail-from-secret",
+        "ODOO_API_KEY": "",
+    },
 }
 
 
@@ -219,7 +225,7 @@ def test_test_config_keeps_its_own_database(secrets_mock):
     secrets_mock.assert_not_called()
 
 
-def test_create_app_uses_the_secrets_in_production(secrets_mock):
+def test_create_app_uses_the_secrets_in_production(app_secret):
     """The production app connects with the credentials from the secret."""
     app = create_app(NoHarmENV.PRODUCTION.value)
 
@@ -235,3 +241,265 @@ def test_create_app_does_not_call_aws_in_test(secrets_mock):
 
     secrets_mock.assert_not_called()
     assert app.config["SQLALCHEMY_DATABASE_URI"] == TestConfig.SQLALCHEMY_DATABASE_URI
+
+
+# ---------------------------------------------------------------------------
+# the application's secret (SECRET_ID_APP)
+# ---------------------------------------------------------------------------
+
+DEPLOYED_ENVS = [NoHarmENV.PRODUCTION.value, NoHarmENV.STAGING.value, "homolog"]
+
+
+@pytest.fixture
+def app_secret(secrets_mock, monkeypatch):
+    """Point SECRET_ID_APP at the mocked secret, with the values development
+    would read from the env already on Config; every Config secret is restored
+    afterwards (load_app_secrets writes onto the shared Config), and no secret
+    env var of the machine running the tests leaks in"""
+    for key in flask_config.APP_SECRET_KEYS:
+        monkeypatch.setattr(flask_config.Config, key, getattr(flask_config.Config, key))
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(flask_config.Config, "SECRET_KEY", "jwt-from-env")
+    monkeypatch.setattr(flask_config.Config, "NAMES_CACHE_SECRET", "jwt-from-env")
+    monkeypatch.setattr(flask_config.Config, "ENCRYPTION_KEY", "fernet-from-env")
+    monkeypatch.setattr(flask_config.Config, "ODOO_API_KEY", "odoo-from-env")
+    monkeypatch.setattr(flask_config.Config, "MAIL_USERNAME", "fulano@example.com")
+    monkeypatch.setattr(flask_config.Config, "APP_SECRET_ID", "test/app")
+    yield secrets_mock
+
+
+def _app_secret_reads(factory) -> list:
+    """The SecretIds read through the mocked Secrets Manager client"""
+    client = factory.return_value
+    return [c.kwargs["SecretId"] for c in client.get_secret_value.call_args_list]
+
+
+# deployed environments: the secret only
+
+
+@pytest.mark.parametrize("env", DEPLOYED_ENVS)
+def test_deployed_environments_read_the_secrets_only_from_the_secret(app_secret, env):
+    """Every key comes from the secret; a key it lacks, or leaves empty, is
+    empty, whatever the env held."""
+    config = flask_config.app_secrets_config(get_config(env))
+
+    assert flask_config.Config.SECRET_KEY == "jwt-from-secret"
+    assert flask_config.Config.ENCRYPTION_KEY == "fernet-from-secret"
+    assert flask_config.Config.MAIL_PASSWORD == "mail-from-secret"
+    assert flask_config.Config.ODOO_API_KEY == ""
+    assert flask_config.Config.MAIL_USERNAME == ""
+    assert config == {
+        "JWT_SECRET_KEY": "jwt-from-secret",
+        "MAIL_USERNAME": "",
+        "MAIL_PASSWORD": "mail-from-secret",
+    }
+    assert _app_secret_reads(app_secret) == ["test/app"]
+
+
+def test_deployed_environments_ignore_and_name_the_leftover_env_vars(
+    app_secret, monkeypatch, caplog
+):
+    """A secret still set in the env, and also in the secret, is not used, and
+    is logged by name (never by value) so it gets removed from the Lambda."""
+    monkeypatch.setenv("ENCRYPTION_KEY", "fernet-left-in-env")
+    monkeypatch.setenv("MAIL_PASSWORD", "mail-left-in-env")
+
+    flask_config.load_app_secrets(ProductionConfig)
+
+    assert flask_config.Config.ENCRYPTION_KEY == "fernet-from-secret"
+    assert flask_config.Config.MAIL_PASSWORD == "mail-from-secret"
+    assert "ENCRYPTION_KEY, MAIL_PASSWORD" in caplog.text
+    assert "left-in-env" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "NAMES_CACHE_SECRET",  # missing from the secret
+        "ODOO_API_KEY",  # empty in the secret
+    ],
+)
+def test_deployed_environments_refuse_a_secret_left_only_in_the_env(
+    app_secret, monkeypatch, key
+):
+    """A half-done migration does not start: the key would be empty (or, for
+    the names cache, fall back to SECRET_KEY) behind a healthy startup."""
+    monkeypatch.setenv(key, "value-only-in-env")
+
+    with pytest.raises(
+        RuntimeError, match=f"missing from the app secret.*{key}"
+    ) as error:
+        flask_config.load_app_secrets(ProductionConfig)
+
+    assert "value-only-in-env" not in str(error.value)
+
+
+def test_development_takes_a_secret_left_only_in_the_env(app_secret, monkeypatch):
+    """Development reads the env: a key the secret lacks is no error there."""
+    monkeypatch.setenv("ODOO_API_KEY", "odoo-from-env")
+
+    flask_config.load_app_secrets(DevelopmentConfig)
+
+    assert flask_config.Config.ODOO_API_KEY == "odoo-from-env"
+
+
+@pytest.mark.parametrize("value", [12345, True, None, {"nested": "x"}])
+@pytest.mark.parametrize("config_class", [ProductionConfig, DevelopmentConfig])
+def test_a_secret_value_that_is_not_a_string_stops_the_app(
+    app_secret, monkeypatch, value, config_class
+):
+    """A number or an object typed into the secret fails at startup, naming
+    the key, not on the first login."""
+    monkeypatch.setitem(SECRETS["test/app"], "NAMES_CACHE_SECRET", value)
+
+    with pytest.raises(RuntimeError, match="must hold strings: NAMES_CACHE_SECRET"):
+        flask_config.load_app_secrets(config_class)
+
+
+def test_a_secret_that_is_not_an_object_stops_the_app(app_secret, monkeypatch):
+    """A JSON list (or any non-object) is refused with a clear message."""
+    monkeypatch.setitem(SECRETS, "test/app", ["SECRET_KEY", "jwt-from-secret"])
+
+    with pytest.raises(RuntimeError, match="is not a JSON object"):
+        flask_config.load_app_secrets(ProductionConfig)
+
+
+def test_a_secret_that_is_not_json_stops_the_app_without_its_text(app_secret):
+    """A SecretString that does not parse is refused, and its text (a
+    secret, maybe half typed) is not in the error nor in its cause."""
+    app_secret.return_value.get_secret_value.side_effect = lambda SecretId: {
+        "SecretString": "SECRET_KEY=plain-text-value"
+    }
+
+    with pytest.raises(RuntimeError, match="is not valid JSON") as error:
+        flask_config.load_app_secrets(ProductionConfig)
+
+    assert "plain-text-value" not in str(error.value)
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__
+
+
+@pytest.mark.parametrize("env", DEPLOYED_ENVS)
+def test_deployed_environments_require_the_secret_id(app_secret, monkeypatch, env):
+    """Without SECRET_ID_APP a deployed app does not start, env vars or not."""
+    monkeypatch.setattr(flask_config.Config, "APP_SECRET_ID", None)
+    monkeypatch.setenv("SECRET_KEY", "jwt-from-env")
+
+    with pytest.raises(RuntimeError, match="SECRET_ID_APP is not set"):
+        flask_config.load_app_secrets(get_config(env))
+
+    assert _app_secret_reads(app_secret) == []
+
+
+def test_deployed_environments_require_a_secret_key_in_the_secret(
+    app_secret, monkeypatch
+):
+    """A secret without SECRET_KEY stops the app, even with one in the env:
+    the JWTs would otherwise be signed with a placeholder anyone knows."""
+    monkeypatch.delitem(SECRETS["test/app"], "SECRET_KEY")
+    monkeypatch.setenv("SECRET_KEY", "jwt-from-env")
+
+    with pytest.raises(RuntimeError, match="SECRET_KEY is missing"):
+        flask_config.load_app_secrets(ProductionConfig)
+
+
+def test_deployed_names_cache_secret_falls_back_to_the_secret_key(app_secret):
+    """Without NAMES_CACHE_SECRET in the secret, it is the secret's SECRET_KEY."""
+    flask_config.load_app_secrets(ProductionConfig)
+
+    assert flask_config.Config.NAMES_CACHE_SECRET == "jwt-from-secret"
+
+
+def test_deployed_names_cache_secret_from_the_secret(app_secret, monkeypatch):
+    """A NAMES_CACHE_SECRET in the secret is used apart from SECRET_KEY."""
+    monkeypatch.setitem(SECRETS["test/app"], "NAMES_CACHE_SECRET", "names-from-secret")
+
+    flask_config.load_app_secrets(ProductionConfig)
+
+    assert flask_config.Config.NAMES_CACHE_SECRET == "names-from-secret"
+
+
+def test_create_app_reads_the_app_secret_once(app_secret):
+    """The production app signs its JWTs and sends mail with the secret's
+    values; the app secret is read once, beside the two database secrets."""
+    app = create_app(NoHarmENV.PRODUCTION.value)
+
+    assert app.config["JWT_SECRET_KEY"] == "jwt-from-secret"
+    assert app.config["MAIL_PASSWORD"] == "mail-from-secret"
+    assert _app_secret_reads(app_secret).count("test/app") == 1
+
+
+def test_create_app_does_not_start_without_the_app_secret(app_secret, monkeypatch):
+    """A production app with no SECRET_ID_APP fails at startup, not on the
+    first request that needs a secret."""
+    monkeypatch.setattr(flask_config.Config, "APP_SECRET_ID", None)
+
+    with pytest.raises(RuntimeError, match="SECRET_ID_APP is not set"):
+        create_app(NoHarmENV.PRODUCTION.value)
+
+
+def test_unknown_keys_are_logged_by_name_only(app_secret, monkeypatch, caplog):
+    """A key this version does not read is a warning (it may be read by the
+    next deploy), and its value never reaches the log."""
+    monkeypatch.setitem(SECRETS["test/app"], "FUTURE_API_KEY", "not-logged-value")
+
+    flask_config.load_app_secrets(ProductionConfig)
+
+    assert "FUTURE_API_KEY" in caplog.text
+    assert "not-logged-value" not in caplog.text
+
+
+# development: the env, and the secret on top when set
+
+
+def test_development_without_a_secret_id_reads_the_env(app_secret, monkeypatch):
+    """No SECRET_ID_APP: nothing is read, the env values stay, the placeholder
+    SECRET_KEY included."""
+    monkeypatch.setattr(flask_config.Config, "APP_SECRET_ID", None)
+    monkeypatch.setattr(flask_config.Config, "SECRET_KEY", "secret_key")
+
+    config = flask_config.app_secrets_config(DevelopmentConfig)
+
+    assert _app_secret_reads(app_secret) == []
+    assert config["JWT_SECRET_KEY"] == "secret_key"
+    assert flask_config.Config.ENCRYPTION_KEY == "fernet-from-env"
+
+
+def test_development_secret_replaces_the_env_values(app_secret):
+    """With SECRET_ID_APP, a key in the secret replaces the env value; a key it
+    lacks, or leaves empty, keeps it."""
+    flask_config.load_app_secrets(DevelopmentConfig)
+
+    assert flask_config.Config.SECRET_KEY == "jwt-from-secret"
+    assert flask_config.Config.ENCRYPTION_KEY == "fernet-from-secret"
+    assert flask_config.Config.ODOO_API_KEY == "odoo-from-env"
+    assert flask_config.Config.MAIL_USERNAME == "fulano@example.com"
+
+
+def test_development_names_cache_secret_follows_the_secret_key(app_secret):
+    """Without NAMES_CACHE_SECRET anywhere, it follows the secret's SECRET_KEY,
+    not the one resolved from the env on import."""
+    flask_config.load_app_secrets(DevelopmentConfig)
+
+    assert flask_config.Config.NAMES_CACHE_SECRET == "jwt-from-secret"
+
+
+def test_development_names_cache_secret_from_the_env_is_kept(app_secret, monkeypatch):
+    """A NAMES_CACHE_SECRET the env sets is not replaced by the fallback."""
+    monkeypatch.setenv("NAMES_CACHE_SECRET", "names-from-env")
+    monkeypatch.setattr(flask_config.Config, "NAMES_CACHE_SECRET", "names-from-env")
+
+    flask_config.load_app_secrets(DevelopmentConfig)
+
+    assert flask_config.Config.NAMES_CACHE_SECRET == "names-from-env"
+
+
+# test: nothing
+
+
+def test_test_config_never_reads_the_app_secret(app_secret):
+    """Tests never call AWS, even with SECRET_ID_APP set."""
+    flask_config.load_app_secrets(TestConfig)
+
+    assert _app_secret_reads(app_secret) == []
+    assert flask_config.Config.SECRET_KEY == "jwt-from-env"

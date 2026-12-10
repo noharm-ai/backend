@@ -11,7 +11,7 @@ from sqlalchemy.engine import URL, make_url
 
 from config import Config
 from models.enums import NoHarmENV
-from utils import aws
+from utils import aws, logger
 
 # Amazon RDS root CAs; the server certificate must chain to one of them
 DB_SSL_ROOT_CERT = os.path.join(
@@ -73,6 +73,147 @@ def database_config(config_class) -> dict:
     return database_config_from_secrets()
 
 
+# the keys the application's secret (SECRET_ID_APP) may hold, each one a
+# Config attribute of the same name
+APP_SECRET_KEYS = (
+    "SECRET_KEY",
+    "ENCRYPTION_KEY",
+    "NAMES_CACHE_SECRET",
+    "API_KEY",
+    "MAIL_USERNAME",
+    "MAIL_PASSWORD",
+    "ODOO_API_USER",
+    "ODOO_API_KEY",
+)
+
+
+def read_app_secret() -> dict:
+    """Read the application's secret (SECRET_ID_APP): one JSON object.
+
+    Not a JSON object, or a key of APP_SECRET_KEYS holding anything but a
+    string, stops the app at startup instead of on the first request that uses
+    it; the error names the key, never the value. A key this version does not
+    read is logged by name and is not an error: a key can be added to the
+    secret before the code that reads it is deployed.
+    """
+    client = aws.get_client("secretsmanager", Config.DB_SECRET_REGION)
+    try:
+        secret = json.loads(
+            client.get_secret_value(SecretId=Config.APP_SECRET_ID)["SecretString"]
+        )
+    except json.JSONDecodeError:
+        # from None: the decode error carries the secret's text
+        raise RuntimeError("the app secret (SECRET_ID_APP) is not valid JSON") from None
+
+    if not isinstance(secret, dict):
+        raise RuntimeError("the app secret (SECRET_ID_APP) is not a JSON object")
+
+    not_strings = [
+        key
+        for key in APP_SECRET_KEYS
+        if key in secret and not isinstance(secret[key], str)
+    ]
+    if not_strings:
+        raise RuntimeError(
+            "the app secret (SECRET_ID_APP) must hold strings: "
+            + ", ".join(not_strings)
+        )
+
+    unknown = sorted(set(secret) - set(APP_SECRET_KEYS))
+    if unknown:
+        logger.backend_logger.warning(
+            "app secret: keys not read by this version: %s", ", ".join(unknown)
+        )
+
+    return secret
+
+
+def load_app_secrets(config_class) -> None:
+    """Set the Config secrets (APP_SECRET_KEYS) from the application's secret.
+
+    Written onto Config because its readers (cryptutils, name_service,
+    odoo_client, auth_service) read it at call time.
+
+    - Deployed environments (no ALLOW_ENV_SECRETS) read them only from the
+      secret: SECRET_ID_APP and a SECRET_KEY in it are required, or the app
+      does not start; the env vars of those keys are ignored and a key the
+      secret lacks is empty. An env var still set for a key the secret holds
+      is logged by name, to be removed from the Lambda; one set for a key the
+      secret lacks, or leaves empty, stops the app: a half-done migration
+      would otherwise start with that secret empty (encryption, names cache,
+      mail and ODOO broken behind a healthy startup).
+    - Development reads the env vars, and the secret on top of them when
+      SECRET_ID_APP is set.
+    - Test reads nothing: tests never call AWS.
+
+    NAMES_CACHE_SECRET falls back to SECRET_KEY: when it comes from neither
+    place, it follows the SECRET_KEY read here, or every browser's names cache
+    key would change (docs/agents/patient-names-cache.md).
+    """
+    if not config_class.APP_SECRETS_FROM_AWS:
+        return
+
+    if config_class.ALLOW_ENV_SECRETS:
+        if not Config.APP_SECRET_ID:
+            return
+
+        secret = read_app_secret()
+        for key in APP_SECRET_KEYS:
+            if secret.get(key):
+                setattr(Config, key, secret[key])
+
+        if not secret.get("NAMES_CACHE_SECRET") and not os.getenv("NAMES_CACHE_SECRET"):
+            Config.NAMES_CACHE_SECRET = Config.SECRET_KEY
+        return
+
+    if not Config.APP_SECRET_ID:
+        raise RuntimeError(
+            "SECRET_ID_APP is not set: deployed environments read their secrets "
+            "only from AWS Secrets Manager"
+        )
+
+    secret = read_app_secret()
+    if not secret.get("SECRET_KEY"):
+        # without it every JWT would be signed with a placeholder anyone knows
+        raise RuntimeError("SECRET_KEY is missing from the app secret (SECRET_ID_APP)")
+
+    in_env = [key for key in APP_SECRET_KEYS if os.getenv(key)]
+    not_migrated = [key for key in in_env if not secret.get(key)]
+    if not_migrated:
+        raise RuntimeError(
+            "set in the environment but missing from the app secret "
+            "(SECRET_ID_APP), copy them to the secret: " + ", ".join(not_migrated)
+        )
+
+    leftovers = [key for key in in_env if secret.get(key)]
+    if leftovers:
+        logger.backend_logger.warning(
+            "app secret: env vars ignored, remove them from the environment: %s",
+            ", ".join(leftovers),
+        )
+
+    for key in APP_SECRET_KEYS:
+        setattr(Config, key, secret.get(key) or "")
+
+    if not secret.get("NAMES_CACHE_SECRET"):
+        Config.NAMES_CACHE_SECRET = Config.SECRET_KEY
+
+
+def app_secrets_config(config_class) -> dict:
+    """Flask settings copied from the Config secrets, after load_app_secrets.
+
+    BaseConfig copies them on import, before the secret is read; create_app
+    applies these before the extensions (JWT, Mail) are initialized.
+    """
+    load_app_secrets(config_class)
+
+    return {
+        "JWT_SECRET_KEY": Config.SECRET_KEY,
+        "MAIL_USERNAME": Config.MAIL_USERNAME,
+        "MAIL_PASSWORD": Config.MAIL_PASSWORD,
+    }
+
+
 def with_psycopg2(url: str) -> str:
     """Pin a bare postgresql:// URL to the psycopg2 driver.
 
@@ -93,6 +234,9 @@ class BaseConfig:
     # the database URIs are set by create_app (see database_config)
     DATABASE_FROM_SECRETS = True
     ALLOW_CONNECTION_STRING = False
+    # the application's secret (see load_app_secrets)
+    APP_SECRETS_FROM_AWS = True
+    ALLOW_ENV_SECRETS = False
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_recycle": 250,
@@ -128,6 +272,7 @@ class DevelopmentConfig(BaseConfig):
 
     DEBUG = True
     ALLOW_CONNECTION_STRING = True
+    ALLOW_ENV_SECRETS = True
 
 
 class ProductionConfig(BaseConfig):
@@ -142,6 +287,8 @@ class TestConfig(BaseConfig):
     TESTING = True
     DEBUG = True
     DATABASE_FROM_SECRETS = False
+    APP_SECRETS_FROM_AWS = False
+    ALLOW_ENV_SECRETS = True
     SQLALCHEMY_DATABASE_URI = with_psycopg2(
         os.getenv("TEST_DATABASE_URL", "postgresql://postgres@localhost/noharm")
     )

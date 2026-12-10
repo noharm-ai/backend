@@ -12,6 +12,12 @@ class Config:
     VERSION = "v6.95-beta"
     FRONTEND_VERSION = "5.1.6"
     ENV = getenv("ENV") or NoHarmENV.DEVELOPMENT.value
+    # the application's secrets (SECRET_KEY, ENCRYPTION_KEY, NAMES_CACHE_SECRET,
+    # API_KEY, MAIL_*, ODOO_API_USER/KEY): one JSON secret in AWS Secrets
+    # Manager, read once by create_app (load_app_secrets in
+    # app/flask_config.py). Deployed environments require it and ignore the
+    # env vars below; only development (and test) read those
+    APP_SECRET_ID = getenv("SECRET_ID_APP") or None
     SECRET_KEY = getenv("SECRET_KEY") or "secret_key"
     ENCRYPTION_KEY = getenv("ENCRYPTION_KEY") or None
     # derives the key of each browser's patient names cache; apart from
@@ -19,9 +25,7 @@ class Config:
     # (docs/agents/patient-names-cache.md)
     NAMES_CACHE_SECRET = getenv("NAMES_CACHE_SECRET") or SECRET_KEY
     API_KEY = getenv("API_KEY") or ""
-    SELF_API_URL = getenv("SELF_API_URL") or ""
     APP_URL = getenv("APP_URL")
-    APP_DOMAIN = getenv("APP_DOMAIN") or "localhost"
     # connection strings: a development opt-out of the secrets below, ignored elsewhere
     POTGRESQL_CONNECTION_STRING = getenv("POTGRESQL_CONNECTION_STRING") or None
     REPORT_CONNECTION_STRING = (
@@ -52,11 +56,8 @@ class Config:
 
     NIFI_BUCKET_NAME = getenv("NIFI_BUCKET_NAME") or ""
     NIFI_SQS_QUEUE_REGION = getenv("NIFI_SQS_QUEUE_REGION") or ""
-    NIFI_LOG_GROUP_NAME = getenv("NIFI_LOG_GROUP_NAME") or ""
 
     CACHE_BUCKET_NAME = getenv("CACHE_BUCKET_NAME") or ""
-    CACHE_BUCKET_ID = getenv("CACHE_BUCKET_ID") or ""
-    CACHE_BUCKET_KEY = getenv("CACHE_BUCKET_KEY") or ""
 
     PRESCRIPTION_PRESENCE_TABLE_NAME = (
         getenv("PRESCRIPTION_PRESENCE_TABLE_NAME") or "noharm_prescription_presence"
@@ -66,13 +67,6 @@ class Config:
     ODOO_API_KEY = getenv("ODOO_API_KEY") or ""
     ODOO_API_URL = getenv("ODOO_API_URL") or ""
     ODOO_API_USER = getenv("ODOO_API_USER") or ""
-
-    OPEN_AI_API_ENDPOINT = getenv("OPEN_AI_API_ENDPOINT") or ""
-    OPEN_AI_API_KEY = getenv("OPEN_AI_API_KEY") or ""
-    OPEN_AI_API_VERSION = getenv("OPEN_AI_API_VERSION") or ""
-    OPEN_AI_API_MODEL = getenv("OPEN_AI_API_MODEL") or ""
-
-    MARITACA_API_KEY = getenv("MARITACA_API_KEY") or ""
 
     REDIS_HOST = getenv("REDIS_HOST") or ""
     REDIS_PORT = getenv("REDIS_PORT") or ""
@@ -103,7 +97,6 @@ class Config:
     # seconds the limiter waits for redis before letting the request through
     RATE_LIMIT_REDIS_TIMEOUT = float(getenv("RATE_LIMIT_REDIS_TIMEOUT", "0.25"))
 
-    SCORES_FUNCTION_NAME = getenv("SCORES_FUNCTION_NAME", "")
     BACKEND_FUNCTION_NAME = getenv("BACKEND_FUNCTION_NAME", "")
 
     PROTOCOL_AGENT_MODEL_ID = getenv(
