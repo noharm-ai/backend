@@ -299,17 +299,54 @@ def test_deployed_environments_read_the_secrets_only_from_the_secret(app_secret,
 def test_deployed_environments_ignore_and_name_the_leftover_env_vars(
     app_secret, monkeypatch, caplog
 ):
-    """A secret still set in the env, and also in the secret, is not used, and
-    is logged by name (never by value) so it gets removed from the Lambda."""
-    monkeypatch.setenv("ENCRYPTION_KEY", "fernet-left-in-env")
-    monkeypatch.setenv("MAIL_PASSWORD", "mail-left-in-env")
+    """A secret still set in the env, with the value the secret holds, is
+    logged by name (never by value) so it gets removed from the Lambda."""
+    monkeypatch.setenv("ENCRYPTION_KEY", "fernet-from-secret")
+    monkeypatch.setenv("MAIL_PASSWORD", "mail-from-secret")
 
     flask_config.load_app_secrets(ProductionConfig)
 
     assert flask_config.Config.ENCRYPTION_KEY == "fernet-from-secret"
     assert flask_config.Config.MAIL_PASSWORD == "mail-from-secret"
+    assert "env vars ignored" in caplog.text
     assert "ENCRYPTION_KEY, MAIL_PASSWORD" in caplog.text
-    assert "left-in-env" not in caplog.text
+    assert "from-secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "key, env_value",
+    [
+        ("ENCRYPTION_KEY", "fernet-from-secret\n"),  # copied with a newline
+        ("SECRET_KEY", "jwt-of-another-environment"),
+    ],
+)
+def test_deployed_environments_refuse_a_secret_that_differs_from_the_env(
+    app_secret, monkeypatch, key, env_value
+):
+    """While the env still holds a key, the secret must hold the same value: a
+    bad copy would start the app with the wrong key (encrypted data lost,
+    everyone logged out). The error names the key, never a value."""
+    monkeypatch.setenv(key, env_value)
+
+    with pytest.raises(
+        RuntimeError, match=f"differs from the environment.*{key}"
+    ) as error:
+        flask_config.load_app_secrets(ProductionConfig)
+
+    assert "from-secret" not in str(error.value)
+    assert env_value.strip() not in str(error.value)
+
+
+@pytest.mark.parametrize("placeholder", ["secret_key", "change-me"])
+def test_deployed_environments_refuse_a_placeholder_secret_key(
+    app_secret, monkeypatch, placeholder
+):
+    """config.py's default and .env.example's sample are public: a JWT signed
+    with one is forgeable."""
+    monkeypatch.setitem(SECRETS["test/app"], "SECRET_KEY", placeholder)
+
+    with pytest.raises(RuntimeError, match="known placeholder"):
+        flask_config.load_app_secrets(ProductionConfig)
 
 
 @pytest.mark.parametrize(
@@ -375,8 +412,20 @@ def test_a_secret_that_is_not_json_stops_the_app_without_its_text(app_secret):
         flask_config.load_app_secrets(ProductionConfig)
 
     assert "plain-text-value" not in str(error.value)
+    # neither as the cause nor as the context, which keeps the decode error
+    # (and its .doc, the secret's text) even under "from None"
     assert error.value.__cause__ is None
-    assert error.value.__suppress_context__
+    assert error.value.__context__ is None
+
+
+def test_a_secret_without_a_string_stops_the_app(app_secret):
+    """A binary secret has no SecretString: a clear error, not a KeyError."""
+    app_secret.return_value.get_secret_value.side_effect = lambda SecretId: {
+        "SecretBinary": b"\x00\x01"
+    }
+
+    with pytest.raises(RuntimeError, match="has no SecretString"):
+        flask_config.load_app_secrets(ProductionConfig)
 
 
 @pytest.mark.parametrize("env", DEPLOYED_ENVS)

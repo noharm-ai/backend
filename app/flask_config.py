@@ -4,6 +4,7 @@ This module defines configuration classes for different environments
 (development, production, testing).
 """
 
+import hmac
 import json
 import os
 
@@ -73,6 +74,10 @@ def database_config(config_class) -> dict:
     return database_config_from_secrets()
 
 
+# placeholders a SECRET_KEY must never be outside development: config.py's
+# default and .env.example's sample; a JWT signed with one is forgeable
+PLACEHOLDER_SECRET_KEYS = frozenset({"secret_key", "change-me"})
+
 # the keys the application's secret (SECRET_ID_APP) may hold, each one a
 # Config attribute of the same name
 APP_SECRET_KEYS = (
@@ -90,20 +95,28 @@ APP_SECRET_KEYS = (
 def read_app_secret() -> dict:
     """Read the application's secret (SECRET_ID_APP): one JSON object.
 
-    Not a JSON object, or a key of APP_SECRET_KEYS holding anything but a
-    string, stops the app at startup instead of on the first request that uses
-    it; the error names the key, never the value. A key this version does not
+    No SecretString, not a JSON object, or a key of APP_SECRET_KEYS holding
+    anything but a string, stops the app at startup instead of on the first
+    request that uses it; the error names the key, never the value. A key this version does not
     read is logged by name and is not an error: a key can be added to the
     secret before the code that reads it is deployed.
     """
     client = aws.get_client("secretsmanager", Config.DB_SECRET_REGION)
-    try:
-        secret = json.loads(
-            client.get_secret_value(SecretId=Config.APP_SECRET_ID)["SecretString"]
+    text = client.get_secret_value(SecretId=Config.APP_SECRET_ID).get("SecretString")
+    if text is None:
+        raise RuntimeError(
+            "the app secret (SECRET_ID_APP) has no SecretString (binary secret?)"
         )
+
+    # raised after the except block, never inside it: the decode error holds
+    # the secret's text (.doc), and would stay on the new error's __context__
+    try:
+        secret = json.loads(text)
+        valid_json = True
     except json.JSONDecodeError:
-        # from None: the decode error carries the secret's text
-        raise RuntimeError("the app secret (SECRET_ID_APP) is not valid JSON") from None
+        valid_json = False
+    if not valid_json:
+        raise RuntimeError("the app secret (SECRET_ID_APP) is not valid JSON")
 
     if not isinstance(secret, dict):
         raise RuntimeError("the app secret (SECRET_ID_APP) is not a JSON object")
@@ -136,12 +149,14 @@ def load_app_secrets(config_class) -> None:
 
     - Deployed environments (no ALLOW_ENV_SECRETS) read them only from the
       secret: SECRET_ID_APP and a SECRET_KEY in it are required, or the app
-      does not start; the env vars of those keys are ignored and a key the
-      secret lacks is empty. An env var still set for a key the secret holds
-      is logged by name, to be removed from the Lambda; one set for a key the
-      secret lacks, or leaves empty, stops the app: a half-done migration
-      would otherwise start with that secret empty (encryption, names cache,
-      mail and ODOO broken behind a healthy startup).
+      does not start, nor with a known placeholder as SECRET_KEY; the env
+      vars of those keys are ignored and a key the secret lacks is empty.
+      An env var still set (the migration) must match the secret: one the
+      secret lacks, leaves empty, or holds with another value stops the app,
+      which would otherwise start healthy with that key empty or wrong
+      (encrypted fields unreadable, everyone logged out, the names caches
+      dropped, mail and ODOO broken). One that matches is logged by name, to
+      be removed from the Lambda.
     - Development reads the env vars, and the secret on top of them when
       SECRET_ID_APP is set.
     - Test reads nothing: tests never call AWS.
@@ -173,9 +188,13 @@ def load_app_secrets(config_class) -> None:
         )
 
     secret = read_app_secret()
+    # without one every JWT would be signed with a placeholder anyone knows
     if not secret.get("SECRET_KEY"):
-        # without it every JWT would be signed with a placeholder anyone knows
         raise RuntimeError("SECRET_KEY is missing from the app secret (SECRET_ID_APP)")
+    if secret["SECRET_KEY"] in PLACEHOLDER_SECRET_KEYS:
+        raise RuntimeError(
+            "SECRET_KEY in the app secret (SECRET_ID_APP) is a known placeholder"
+        )
 
     in_env = [key for key in APP_SECRET_KEYS if os.getenv(key)]
     not_migrated = [key for key in in_env if not secret.get(key)]
@@ -185,11 +204,26 @@ def load_app_secrets(config_class) -> None:
             "(SECRET_ID_APP), copy them to the secret: " + ", ".join(not_migrated)
         )
 
-    leftovers = [key for key in in_env if secret.get(key)]
-    if leftovers:
+    # the one moment the copy can be checked: a trailing newline or a value
+    # of another environment would start the app with the wrong key
+    mismatched = [
+        key
+        for key in in_env
+        if not hmac.compare_digest(
+            os.getenv(key).encode("utf-8"), secret[key].encode("utf-8")
+        )
+    ]
+    if mismatched:
+        raise RuntimeError(
+            "the app secret (SECRET_ID_APP) differs from the environment, fix the "
+            "copy (or remove the env var once the secret is right): "
+            + ", ".join(mismatched)
+        )
+
+    if in_env:
         logger.backend_logger.warning(
             "app secret: env vars ignored, remove them from the environment: %s",
-            ", ".join(leftovers),
+            ", ".join(in_env),
         )
 
     for key in APP_SECRET_KEYS:

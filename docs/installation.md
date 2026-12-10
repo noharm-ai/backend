@@ -116,7 +116,7 @@ Configuration is read from environment variables (see `config.py`).
 | `ENV` | `development`, `production` or `test` — selects the config class in `app/flask_config.py` |
 | `SECRET_KEY` | JWT signing key. Use a long random value; never reuse it across environments. Outside development it comes from the app secret (`SECRET_ID_APP`), not from this env var |
 | `POTGRESQL_CONNECTION_STRING` | Main database URL, development only. Every other environment reads the credentials from AWS Secrets Manager (`SECRET_ID_DB_API_USER`, `DB_NAME`) |
-| `SECRET_ID_APP` | Outside development and test: the application's secret, see below |
+| `SECRET_ID_APP` | Outside development and test: AWS Secrets Manager id of the application's secret, one JSON object with `SECRET_KEY`, `ENCRYPTION_KEY`, `NAMES_CACHE_SECRET`, `API_KEY`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `ODOO_API_USER`, `ODOO_API_KEY`. Those environments read these only from the secret: set as env vars they must match it, or the app does not start. See [`agents/app-secrets.md`](agents/app-secrets.md) |
 
 ### Commonly needed
 
@@ -130,10 +130,9 @@ Configuration is read from environment variables (see `config.py`).
 | `RATE_LIMIT_REDIS_SSL` | `true` | TLS on the rate limit's Redis connection; `false` only for an instance without in-transit encryption |
 | `RATE_LIMIT_REDIS_CLUSTER` | `false` | `true` when the rate limit's Redis speaks the cluster protocol. Production uses ElastiCache Serverless, which supports no other client |
 | `RATE_LIMIT_REDIS_TIMEOUT` | `0.25` | Seconds the rate limit waits for Redis before letting the request through |
-| `SECRET_ID_APP` | — | AWS Secrets Manager id of the application's secret (one JSON object with `SECRET_KEY`, `ENCRYPTION_KEY`, `NAMES_CACHE_SECRET`, `API_KEY`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `ODOO_API_USER`, `ODOO_API_KEY`). Required outside development and test, which then ignore those env vars. See [`agents/app-secrets.md`](agents/app-secrets.md) |
-| `ENCRYPTION_KEY` | — | Fernet key for sensitive data at rest |
-| `NAMES_CACHE_SECRET` | `SECRET_KEY` | Derives the key each browser encrypts its patient names cache with. Set a long random value of its own, so it and `SECRET_KEY` can be rotated apart |
-| `API_KEY` | — | The API Gateway key, handed to the browser at login (not confidential) |
+| `ENCRYPTION_KEY` | — | Fernet key for sensitive data at rest. Outside development, from `SECRET_ID_APP` |
+| `NAMES_CACHE_SECRET` | `SECRET_KEY` | Derives the key each browser encrypts its patient names cache with. Set a long random value of its own, so it and `SECRET_KEY` can be rotated apart. Outside development, from `SECRET_ID_APP` |
+| `API_KEY` | — | The API Gateway key, handed to the browser at login (not confidential). Outside development, from `SECRET_ID_APP` |
 | `APP_URL` | — | Public frontend URL |
 | `JWT_ACCESS_TOKEN_EXPIRES` | `20` | Access token lifetime, in minutes |
 | `JWT_REFRESH_TOKEN_EXPIRES` | `30` | Refresh token lifetime, in days |
@@ -145,11 +144,11 @@ Leave these empty to run without the corresponding feature.
 
 | Variable group | Enables |
 |---|---|
-| `MAIL_HOST`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SENDER`, `MAIL_TEMPLATE_HOST` | Outgoing e-mail (password reset, notifications) |
+| `MAIL_HOST`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SENDER`, `MAIL_TEMPLATE_HOST` | Outgoing e-mail (password reset, notifications). Outside development `MAIL_USERNAME`/`MAIL_PASSWORD` come from `SECRET_ID_APP` |
 | `NIFI_BUCKET_NAME`, `NIFI_SQS_QUEUE_REGION` | The data-pipeline integration |
 | `CACHE_BUCKET_NAME` | S3-backed cache and report files |
 | `BACKEND_FUNCTION_NAME` | Asynchronous Lambda invocations |
-| `ODOO_API_URL`, `ODOO_API_DB`, `ODOO_API_USER`, `ODOO_API_KEY` | Odoo ERP integration (support tickets) |
+| `ODOO_API_URL`, `ODOO_API_DB`, `ODOO_API_USER`, `ODOO_API_KEY` | Odoo ERP integration (support tickets). Outside development `ODOO_API_USER`/`ODOO_API_KEY` come from `SECRET_ID_APP` |
 
 ### Feature flags
 

@@ -19,13 +19,15 @@ The application's own secrets live in one JSON secret in AWS Secrets Manager, re
 - **Deployed environments (production, staging, homolog: no `ALLOW_ENV_SECRETS`) read them only from the secret.** The app does not start when:
   - `SECRET_ID_APP` is not set
   - the secret has no `SECRET_KEY` (a JWT signed with the placeholder would be forgeable)
+  - its `SECRET_KEY` is a known placeholder (`PLACEHOLDER_SECRET_KEYS`: `config.py`'s default, `.env.example`'s sample)
   - a key is set as an env var but missing, or empty, in the secret: a half-done migration would otherwise start healthy with that key empty (encrypted fields, names cache, mail, Odoo broken on the first request that needs them)
-  - the secret is not JSON, not an object, or one of the keys holds anything but a string
+  - a key is set as an env var with another value than the secret's (compared with `hmac.compare_digest`): the one moment a bad copy (a trailing newline, another environment's value) can be caught. A deliberate change during the migration: remove the env var first
+  - the secret has no `SecretString` (a binary secret), is not JSON, not an object, or one of the keys holds anything but a string. The JSON error is raised outside the `except`, so the decode error (which holds the secret's text) is not kept on it
 
-  Otherwise a key the secret lacks is empty, and an env var still set for a key the secret holds is ignored and logged by name (`app secret: env vars ignored`): delete it from the Lambda. The errors and logs name keys, never values
+  Otherwise a key the secret lacks is empty, and an env var still set with the secret's value is ignored and logged by name (`app secret: env vars ignored`): delete it from the Lambda. The errors and logs name keys, never values
 - **Development** (`ALLOW_ENV_SECRETS`) reads the env vars, the placeholder `SECRET_KEY` included; with `SECRET_ID_APP` set, a key the secret holds replaces its env var. **Test** reads nothing: tests never call AWS
 - **A key the secret holds that this version does not read** is logged by name, not an error: a key can be added to the secret before the deploy that reads it
 - **A new secret** goes in `APP_SECRET_KEYS` (plus its `Config` attribute, read at call time), never in a Lambda env var. Add it to the secret of every environment before the deploy
 - **Changing the secret** does not reach the warm containers: they keep what they read. Redeploy after changing it. Copy values byte for byte: a different `ENCRYPTION_KEY` loses the encrypted data, a different `SECRET_KEY` logs everyone out, a different `NAMES_CACHE_SECRET` drops every browser's names cache
 - **Rollout order** (an environment moving from env vars to the secret): create the secret with the values of the current env vars (`NAMES_CACHE_SECRET` included when set: left only in the env it stops the app) → grant the Lambda role `secretsmanager:GetSecretValue` on it (and `kms:Decrypt` with a key of its own) → set `SECRET_ID_APP` on the Lambda → deploy → delete the env vars the startup log names
-- **Secret name:** `<env>/backend/app` (e.g. `prod/backend/app`), named by environment, not by zappa stage (production is the `homolog` stage). The id has no default in the code, so an environment cannot read another's by omission
+- **Secret name:** one secret per environment, named by the environment, not by the zappa stage (production is the `homolog` stage); don't write the real ids in this public repository. The id has no default in the code, so an environment cannot read another's by omission
