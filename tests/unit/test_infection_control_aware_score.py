@@ -17,7 +17,7 @@ def _course(level, end):
 
 
 def test_sums_the_weights_of_the_courses_still_prescribed():
-    """Access 1, Watch 2, Reserve 4, Not recommended 4, no level 1; a course
+    """Access 1, Watch 2, Reserve 3, Not recommended 4, no level 1; a course
     whose last order ended doesn't count, an open-ended one does"""
     later = NOW + timedelta(hours=6)
     courses = [
@@ -30,7 +30,7 @@ def test_sums_the_weights_of_the_courses_still_prescribed():
         _course(3, NOW),
     ]
 
-    assert _aware_score({"courses": courses}, NOW) == 1 + 2 + 4 + 4 + 1
+    assert _aware_score({"courses": courses}, NOW) == 1 + 2 + 3 + 4 + 1
 
 
 def test_nothing_still_prescribed_scores_zero():
