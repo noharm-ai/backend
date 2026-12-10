@@ -14,12 +14,14 @@ from models.requests.infection_control_request import (
     InfectionControlStatusListRequest,
     ReviewExceptionsSaveRequest,
     TimelineExamsSaveRequest,
+    TriggerDefaultsSaveRequest,
 )
 from services.infection_control import (
     infection_control_service,
     recent_cultures_service,
     review_exception_service,
     timeline_exam_service,
+    trigger_default_service,
 )
 from utils import status
 
@@ -176,6 +178,22 @@ def save_timeline_exams():
     """Replace the exams the antimicrobial timeline opens with"""
     return timeline_exam_service.save_timeline_exams(
         request_data=TimelineExamsSaveRequest(**request.get_json())
+    )
+
+
+@app_infection_control.route("/infection-control/trigger-defaults", methods=["GET"])
+@api_endpoint()
+def get_trigger_defaults():
+    """Whether each fixed trigger starts on in a new drug evaluation"""
+    return trigger_default_service.get_trigger_defaults()
+
+
+@app_infection_control.route("/infection-control/trigger-defaults", methods=["PUT"])
+@api_endpoint()
+def save_trigger_defaults():
+    """Replace whether each fixed trigger starts on in a new drug evaluation"""
+    return trigger_default_service.save_trigger_defaults(
+        request_data=TriggerDefaultsSaveRequest.model_validate(request.get_json())
     )
 
 

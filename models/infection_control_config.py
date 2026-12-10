@@ -238,3 +238,52 @@ def parse_timeline_exams(value) -> TimelineExamsData | None:
     except Exception:  # noqa: BLE001 - the timeline opens with the default
         logger.backend_logger.warning("invalid infection control timeline exams")
         return None
+
+
+# --- trigger defaults ---
+
+
+class TriggerDefaultsData(BaseModel):
+    """Whether each fixed trigger of a drug evaluation starts on when the drug's
+    course has no evaluation in force (its first, a new course's, or one after
+    the previous was closed), kept in the schema's memoria (kind
+    MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS, one record; GET/PUT
+    /infection-control/trigger-defaults): the evaluation expiring (EXPIRED),
+    the posology changing (POSOLOGY_CHANGED) and a culture result released
+    (CULTURE_RESULT). Only the review form reads them: a course with an
+    evaluation in force starts with that evaluation's choices, and the rule reads each
+    evaluation's own triggers. No record turns them all on, as before the
+    setting existed.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    expired: bool = True
+    posologyChanged: bool = True
+    cultureResult: bool = True
+
+
+def parse_trigger_defaults(value) -> TriggerDefaultsData:
+    """The trigger defaults kept in memoria, read field by field: a field
+    missing or not a boolean is on (as with no record), and the others keep
+    their choice; a record that is not an object turns them all on. What can't
+    be read is logged"""
+    if value is None:
+        return TriggerDefaultsData()
+
+    if not isinstance(value, dict):
+        logger.backend_logger.warning("invalid infection control trigger defaults")
+        return TriggerDefaultsData()
+
+    fields = {}
+    for name in TriggerDefaultsData.model_fields:
+        if name not in value:
+            continue
+        if isinstance(value[name], bool):
+            fields[name] = value[name]
+        else:
+            logger.backend_logger.warning(
+                f"invalid infection control trigger default: {name}"
+            )
+
+    return TriggerDefaultsData(**fields)

@@ -1,7 +1,7 @@
 """Service: the saved versions of the infection control settings
 
 Each setting of the schema (the antimicrobials without review, the exams of
-the timeline) is one memoria record of its kind, written only by its own
+the timeline, the trigger defaults) is one memoria record of its kind, written only by its own
 service. Saving a change keeps the version it replaced in a record of a
 second kind (one version only: the record's value, update_at and update_by
 copied as they were), so the settings show when and by whom they were changed
