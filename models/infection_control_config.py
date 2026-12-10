@@ -244,13 +244,14 @@ def parse_timeline_exams(value) -> TimelineExamsData | None:
 
 
 class TriggerDefaultsData(BaseModel):
-    """Whether each fixed trigger of a drug evaluation starts on when the drug
-    is evaluated for the first time, kept in the schema's memoria (kind
+    """Whether each fixed trigger of a drug evaluation starts on when the drug's
+    course has no evaluation in force (its first, a new course's, or one after
+    the previous was closed), kept in the schema's memoria (kind
     MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS, one record; GET/PUT
     /infection-control/trigger-defaults): the evaluation expiring (EXPIRED),
     the posology changing (POSOLOGY_CHANGED) and a culture result released
-    (CULTURE_RESULT). Only the review form reads them: a drug evaluated before
-    starts with the choices of its last evaluation, and the rule reads each
+    (CULTURE_RESULT). Only the review form reads them: a course with an
+    evaluation in force starts with that evaluation's choices, and the rule reads each
     evaluation's own triggers. No record turns them all on, as before the
     setting existed.
     """

@@ -4,12 +4,13 @@ A drug evaluation watches optional triggers that send the patient back to
 pending: the evaluation expiring (EXPIRED), the posology changing
 (POSOLOGY_CHANGED), a culture result released (CULTURE_RESULT), and the exam
 trigger rules (exam_trigger_service, each with its own enabledByDefault). The
-review form turns the fixed ones on for a drug evaluated for the first time as
+review form turns the fixed ones on for a drug whose course has no evaluation
+in force (its first, a new course's, or one after the previous was closed) as
 the schema chooses here (models/infection_control_config.py,
 TriggerDefaultsData), in its memoria (kind
 MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS, an admin kind: only this service
-writes it, and only for WRITE_INFECTION_CONTROL). A drug evaluated before
-starts with the choices of its last evaluation. Without a record they all
+writes it, and only for WRITE_INFECTION_CONTROL). A course with an
+evaluation in force starts with that evaluation's choices. Without a record they all
 start on, as before the setting existed (a field that can't be read is on,
 see parse_trigger_defaults).
 

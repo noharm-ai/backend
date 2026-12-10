@@ -1,8 +1,8 @@
 """Tests: whether each fixed trigger starts on in a new drug evaluation
 
 Each schema chooses whether the evaluation expiring, the posology changing
-and a culture result released start on when a drug is evaluated for the
-first time (GET/PUT /infection-control/trigger-defaults, in its memoria,
+and a culture result released start on when a drug's course has no
+evaluation in force (GET/PUT /infection-control/trigger-defaults, in its memoria,
 written only by WRITE_INFECTION_CONTROL). Without a choice they all start on.
 The admission view sends them with the timeline, for the review form. Saving
 a change keeps the version it replaced, with who saved each.
