@@ -73,7 +73,8 @@ class AntimicrobialEvaluation(db.Model):
     id_prescription_drug = db.Column("fkpresmed", db.BigInteger, nullable=False)
     course_start = db.Column("dt_inicio_curso", db.DateTime, nullable=False)
     conforming = db.Column("conforme", db.Boolean, nullable=False)
-    # the intervention reasons of a non-conformity
+    # the intervention reasons of a non-conformity, or of the intervention a
+    # conforming evaluation recorded (the reports count a non-conformity's)
     id_intervention_reasons = db.Column(
         "idmotivointervencao", postgresql.ARRAY(db.BigInteger), nullable=True
     )

@@ -36,11 +36,14 @@ class AntimicrobialEvaluationRequest(BaseModel):
     # prophylaxis)
     treatmentType: int | None = None
     infectionFoci: list[int] = []
-    # intervention reasons of a non-conformity (flagged for infection control)
+    # intervention reasons (flagged for infection control): required for a
+    # non-conformity; a conforming evaluation has them only with
+    # createIntervention, for the intervention alone
     interventionReasons: list[int] = []
     # the drug recommended instead, for reasons related to another drug
     substituteDrug: int | None = None
-    # record an intervention on the drug with the non-conformity reasons
+    # record an intervention on the drug with those reasons: optional, for a
+    # non-conformity or a conforming evaluation
     createIntervention: bool = False
     # the evaluation applies from this date, between the course start and now;
     # empty means from the review
