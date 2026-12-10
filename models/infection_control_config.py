@@ -24,11 +24,11 @@ from utils import logger
 # whose abbreviation is "creatinina", as the exams screen finds it) with the
 # patient's data, only for adults, as the exams screen does
 # the weight of each AWaRe group (models.enums.AntimicrobialLevelEnum) in the
-# worklist's AWaRe score: Access 1, Watch 2, Reserve 4, Not recommended 4. The
+# worklist's AWaRe score: Access 1, Watch 2, Reserve 3, Not recommended 4. The
 # score sums them over the antimicrobials still prescribed
 # (infection_control_service._aware_score, and the worklist order in
 # infection_control_repository._aware_score)
-AWARE_SCORE_WEIGHTS = {1: 1, 2: 2, 3: 4, 4: 4}
+AWARE_SCORE_WEIGHTS = {1: 1, 2: 2, 3: 3, 4: 4}
 # an antimicrobial without a group (substance not curated yet, or outside
 # AWaRe, e.g. an antifungal) weighs as Access
 AWARE_SCORE_UNCLASSIFIED_WEIGHT = 1

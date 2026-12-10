@@ -679,10 +679,10 @@ def test_worklist_orders_by_aware_score(
     highest comes first and a record the rule never ran on last"""
     for admission_number in (admission, second_admission, third_admission):
         _prescribe_today(admission_number)
-    # Watch with Watch (open-ended): 2 + 2
-    _set_courses(admission, [_course(2, end_days=1), _course(2)])
+    # Watch with Access (open-ended): 2 + 1
+    _set_courses(admission, [_course(2, end_days=1), _course(1)])
     # Reserve, an unclassified one exempt from review, and an Access one that
-    # already ended (kept for the gap tolerance): 4 + 1
+    # already ended (kept for the gap tolerance): 3 + 1
     _set_courses(
         second_admission,
         [
@@ -711,15 +711,15 @@ def test_worklist_orders_by_aware_score(
         ]
 
     assert listed(orderBy="awareScore") == [
-        (second_admission, 5),
-        (admission, 4),
+        (second_admission, 4),
+        (admission, 3),
         (third_admission, None),
     ]
-    assert listed(orderBy="awareScore", limit=1) == [(second_admission, 5)]
+    assert listed(orderBy="awareScore", limit=1) == [(second_admission, 4)]
     # reversed: the lowest first, none still last
     assert listed(orderBy="awareScore", orderDirection="asc") == [
-        (admission, 4),
-        (second_admission, 5),
+        (admission, 3),
+        (second_admission, 4),
         (third_admission, None),
     ]
 
@@ -753,7 +753,7 @@ def test_worklist_orders_by_aware_score_open_first(
     assert [
         (a["admissionNumber"], a["awareScore"])
         for a in response.get_json()["data"]["admissions"]
-    ] == [(admission, 0), (second_admission, 4)]
+    ] == [(admission, 0), (second_admission, 3)]
 
 
 def test_status_list_brings_aware_score(
@@ -770,7 +770,7 @@ def test_status_list_brings_aware_score(
     assert [
         (row["awareScore"], row["awareScoreLevel"])
         for row in response.get_json()["data"]
-    ] == [(4, 3)]
+    ] == [(3, 3)]
 
 
 def test_worklist_orders_by_several_keys(
@@ -786,10 +786,10 @@ def test_worklist_orders_by_several_keys(
     longest in their status"""
     for admission_number in (admission, second_admission, third_admission):
         _prescribe_today(admission_number)
-    # AWaRe 4 (Watch + Watch), 5 (Reserve + Access), 4 (Reserve)
+    # AWaRe 4 (Watch + Watch), 5 (Reserve + Watch), 4 (Reserve + Access)
     _set_courses(admission, [_course(2, end_days=1), _course(2)])
-    _set_courses(second_admission, [_course(3, end_days=1), _course(1, end_days=1)])
-    _set_courses(third_admission, [_course(3, end_days=1)])
+    _set_courses(second_admission, [_course(3, end_days=1), _course(2, end_days=1)])
+    _set_courses(third_admission, [_course(3, end_days=1), _course(1, end_days=1)])
     _set_global_score(admission, 50)
     _set_global_score(second_admission, 50)
     _set_global_score(third_admission, 10)
@@ -808,7 +808,7 @@ def test_worklist_orders_by_several_keys(
         assert response.status_code == status.HTTP_200_OK, response.get_json()
         return [a["admissionNumber"] for a in response.get_json()["data"]["admissions"]]
 
-    # the first two tie on 4: the longest in their status first
+    # the first and the third tie on 4: the longest in their status first
     assert listed() == [second_admission, admission, third_admission]
     assert listed([{"by": "awareScore", "direction": "desc"}, {"by": "status"}]) == [
         second_admission,

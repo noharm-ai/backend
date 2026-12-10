@@ -439,7 +439,7 @@ def test_worklist_aware_score_of_the_rule(
     antimicrobial_substance,
 ):
     """The rule keeps the running course with the AWaRe level of its
-    substance (Reserve), and the worklist weighs it 4, colored as Reserve"""
+    substance (Reserve), and the worklist weighs it 3, colored as Reserve"""
     _prescribe_today(admission)
     courses = _record(admission)["indicadores"]["courses"]
     assert [course["awareLevel"] for course in courses] == [AWARE_RESERVE]
@@ -454,4 +454,4 @@ def test_worklist_aware_score_of_the_rule(
     assert [
         (a["awareScore"], a["awareScoreLevel"])
         for a in response.get_json()["data"]["admissions"]
-    ] == [(4, AWARE_RESERVE)]
+    ] == [(3, AWARE_RESERVE)]
