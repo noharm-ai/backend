@@ -193,7 +193,7 @@ def get_trigger_defaults():
 def save_trigger_defaults():
     """Replace whether each fixed trigger starts on in a new drug evaluation"""
     return trigger_default_service.save_trigger_defaults(
-        request_data=TriggerDefaultsSaveRequest(**request.get_json())
+        request_data=TriggerDefaultsSaveRequest.model_validate(request.get_json())
     )
 
 

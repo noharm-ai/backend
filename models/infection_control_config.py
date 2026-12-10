@@ -263,13 +263,26 @@ class TriggerDefaultsData(BaseModel):
 
 
 def parse_trigger_defaults(value) -> TriggerDefaultsData:
-    """The trigger defaults kept in memoria; a record that can't be read turns
-    them all on (as with no record), and is logged"""
+    """The trigger defaults kept in memoria, read field by field: a field
+    missing or not a boolean is on (as with no record), and the others keep
+    their choice; a record that is not an object turns them all on. What can't
+    be read is logged"""
     if value is None:
         return TriggerDefaultsData()
 
-    try:
-        return TriggerDefaultsData.model_validate(value)
-    except Exception:  # noqa: BLE001 - the review opens with the triggers on
+    if not isinstance(value, dict):
         logger.backend_logger.warning("invalid infection control trigger defaults")
         return TriggerDefaultsData()
+
+    fields = {}
+    for name in TriggerDefaultsData.model_fields:
+        if name not in value:
+            continue
+        if isinstance(value[name], bool):
+            fields[name] = value[name]
+        else:
+            logger.backend_logger.warning(
+                f"invalid infection control trigger default: {name}"
+            )
+
+    return TriggerDefaultsData(**fields)

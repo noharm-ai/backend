@@ -193,6 +193,40 @@ def test_a_record_that_cant_be_read_turns_them_on(
     )
 
 
+def test_a_bad_field_turns_only_itself_on(
+    client, infection_controller_headers, infection_control
+):
+    """A field that can't be read is on; the others keep their choice"""
+    session.execute(
+        text(
+            "INSERT INTO demo.memoria (tipo, valor, update_at, update_by) "
+            "VALUES (:kind, CAST(:value AS jsonb), now(), 0)"
+        ),
+        {
+            "kind": KIND,
+            "value": '{"expired": false, "posologyChanged": null, '
+            '"cultureResult": false}',
+        },
+    )
+    session_commit()
+
+    assert _values(_get(client, infection_controller_headers)) == {
+        "expired": False,
+        "posologyChanged": True,
+        "cultureResult": False,
+    }
+
+
+@pytest.mark.parametrize("body", [[], True, "on"])
+def test_rejects_a_body_that_is_not_an_object(
+    client, infection_controller_headers, infection_control, body
+):
+    """A body that is not an object is a bad request, not a server error"""
+    response = client.put(URL, json=body, headers=infection_controller_headers)
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
 def test_the_admission_view_sends_the_defaults(
     client, infection_controller_headers, infection_control, admission
 ):

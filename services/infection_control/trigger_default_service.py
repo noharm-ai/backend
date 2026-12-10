@@ -9,8 +9,9 @@ the schema chooses here (models/infection_control_config.py,
 TriggerDefaultsData), in its memoria (kind
 MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS, an admin kind: only this service
 writes it, and only for WRITE_INFECTION_CONTROL). A drug evaluated before
-starts with the choices of its last evaluation. Without a record (or with one
-that can't be read) they all start on, as before the setting existed.
+starts with the choices of its last evaluation. Without a record they all
+start on, as before the setting existed (a field that can't be read is on,
+see parse_trigger_defaults).
 
 The admission view sends the defaults (load) with the timeline, so the review
 opens with them. Only the form reads them: the rule reads each evaluation's
@@ -19,8 +20,6 @@ change keeps the version it replaces (kind
 INFECTION_CONTROL_TRIGGER_DEFAULTS_PREVIOUS, see settings_version_service); a
 save that changes nothing writes nothing.
 """
-
-from datetime import datetime
 
 from decorators.has_permission_decorator import Permission, has_permission
 from exception.validation_error import ValidationError
@@ -35,7 +34,7 @@ from repository.infection_control import settings_repository
 from services import feature_service
 from services.infection_control import settings_version_service
 from services.infection_control.settings_version_service import SettingVersions
-from utils import status
+from utils import dateutils, status
 
 
 def _defaults(record) -> TriggerDefaultsData:
@@ -121,7 +120,8 @@ def save_trigger_defaults(request_data: TriggerDefaultsSaveRequest, user_context
         versions,
         value=requested.model_dump(),
         user_id=user_context.id,
-        now=datetime.now(),
+        # update_at has no time zone: local time, as the column holds it
+        now=dateutils.now_local().replace(tzinfo=None),
     )
 
     return _view(versions)
