@@ -106,8 +106,15 @@ def save_trigger_defaults(request_data: TriggerDefaultsSaveRequest, user_context
     versions = _versions()
     requested = TriggerDefaultsData(**request_data.model_dump())
 
-    if requested == _defaults(versions.record):
-        # nothing changed: the previous version stays the one before
+    # nothing changed (a record kept as is, or all on without one): the
+    # previous version stays the one before. A record that can't be read is
+    # compared as stored, so a save rewrites it
+    unchanged = (
+        versions.record.value == requested.model_dump()
+        if versions.record is not None
+        else requested == TriggerDefaultsData()
+    )
+    if unchanged:
         return _view(versions)
 
     settings_version_service.save(

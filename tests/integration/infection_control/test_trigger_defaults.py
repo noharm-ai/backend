@@ -182,6 +182,16 @@ def test_a_record_that_cant_be_read_turns_them_on(
 
     assert _values(_get(client, infection_controller_headers)) == ALL_ON
 
+    # saving all on rewrites it
+    _saved(client, infection_controller_headers, ALL_ON)
+    assert (
+        session.execute(
+            text("SELECT valor FROM demo.memoria WHERE tipo = :kind"),
+            {"kind": KIND},
+        ).scalar()
+        == ALL_ON
+    )
+
 
 def test_the_admission_view_sends_the_defaults(
     client, infection_controller_headers, infection_control, admission
