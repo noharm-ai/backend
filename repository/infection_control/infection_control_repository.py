@@ -24,6 +24,7 @@ from sqlalchemy.orm import undefer
 from models.appendix import Department, Frequency, InterventionReason, MeasureUnit
 from models.enums import (
     AntimicrobialEvaluationStatusEnum,
+    AntimicrobialLevelEnum,
     InfectionControlStatusEnum,
 )
 from models.infection_control import (
@@ -570,6 +571,50 @@ def _running_course(conditions: list):
     )
 
 
+# the weight of each AWaRe group (AntimicrobialLevelEnum) in the worklist's
+# AWaRe score (_aware_score): the more restricted the group, the heavier
+AWARE_SCORE_WEIGHTS = {
+    AntimicrobialLevelEnum.ACCESS.value: 1,
+    AntimicrobialLevelEnum.WATCH.value: 2,
+    AntimicrobialLevelEnum.RESERVE.value: 4,
+    AntimicrobialLevelEnum.NOT_RECOMMENDED.value: 4,
+}
+# an antimicrobial without a group (substance not curated yet, or outside
+# AWaRe, e.g. an antifungal) weighs as Access
+AWARE_SCORE_UNCLASSIFIED_WEIGHT = 1
+
+
+def _aware_score(now: datetime):
+    """The AWaRe score of a record: the sum of the AWaRe weights
+    (AWARE_SCORE_WEIGHTS) of the courses kept on it (indicadores) that are
+    still prescribed at `now` (end not reached, or none: an open-ended CPOE
+    order), exempt from review or not; the treatment day doesn't count. 0 when
+    none is, null while the rule never ran on the record (no courses kept).
+    Read from what the rule last saw, as the worklist filters are: no new
+    query"""
+    courses = InfectionControlAdmission.features["courses"]
+    course = func.jsonb_array_elements(courses).table_valued(column("value", JSONB))
+    course = course.alias("aware_course")
+    value = course.c.value
+    weight = case(
+        AWARE_SCORE_WEIGHTS,
+        value=value["awareLevel"].astext.cast(Integer),
+        else_=AWARE_SCORE_UNCLASSIFIED_WEIGHT,
+    )
+    total = (
+        select(func.coalesce(func.sum(weight), 0))
+        .select_from(course)
+        .where(
+            or_(
+                value["end"].astext.is_(None),
+                value["end"].astext.cast(DateTime) > now,
+            )
+        )
+        .scalar_subquery()
+    )
+    return case((func.jsonb_typeof(courses) == "array", total), else_=None)
+
+
 def _criterion_conditions(criterion: AntimicrobialCriterionRequest, now: datetime):
     """The conditions a course meets for one antimicrobial criterion: any of
     its drugs or substances, on a treatment day of its range"""
@@ -753,6 +798,9 @@ def list_admissions(
     the open ones still first (a closed record's score is of its last day
     followed, stale), each group the highest global score first (none last),
     then in that order.
+    With filters.orderBy "awareScore", the same with the AWaRe score of the
+    antimicrobials still prescribed (_aware_score) in place of the global
+    score.
     filters.orderDirection "asc" reverses the key of the order chosen: the
     lowest score first (none still last), or the open ones shortest in their
     status first and the closed ones earliest closed first"""
@@ -761,6 +809,7 @@ def list_admissions(
     global_score = (
         Prescription.features["globalScore"].astext.cast(Numeric).cast(Integer)
     )
+    aware_score = _aware_score(now=now)
     query = (
         _worklist_query(
             entities=[
@@ -769,6 +818,7 @@ def list_admissions(
                 Prescription.bed.label("bed"),
                 Department.name.label("department"),
                 global_score.label("global_score"),
+                aware_score.label("aware_score"),
             ],
             statuses=statuses,
             filters=filters,
@@ -798,8 +848,10 @@ def list_admissions(
         # then the closed ones, latest closed first
         InfectionControlAdmission.status_date.desc(),
     ]
-    if filters.orderBy == "globalScore":
-        score = global_score.asc() if reverse else global_score.desc()
+    scores = {"globalScore": global_score, "awareScore": aware_score}
+    if filters.orderBy in scores:
+        key = scores[filters.orderBy]
+        score = key.asc() if reverse else key.desc()
         order = [is_closed, score.nulls_last(), *status_order[1:]]
     elif reverse:
         order = [

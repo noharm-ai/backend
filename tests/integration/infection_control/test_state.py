@@ -1,11 +1,16 @@
 """Tests: infection control follow-up, the admission state and the worklist"""
 
+import json
 from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
 from models.enums import AntimicrobialEvaluationStatusEnum
 from models.main import db
+from repository.infection_control.infection_control_repository import (
+    AWARE_SCORE_UNCLASSIFIED_WEIGHT,
+    AWARE_SCORE_WEIGHTS,
+)
 from services.infection_control import infection_control_service
 from tests.conftest import session, session_commit
 from tests.integration.infection_control.helpers import (
@@ -637,6 +642,152 @@ def test_worklist_orders_by_global_score_open_first(
         (a["admissionNumber"], a["globalScore"])
         for a in response.get_json()["data"]["admissions"]
     ] == [(admission, 12), (second_admission, 95)]
+
+
+def _set_courses(admission_number, courses):
+    """Keep running courses on the record as the rule does (indicadores), or
+    none at all (None: a record the rule never ran on)"""
+    session.execute(
+        text(
+            "UPDATE demo.ci_atendimento SET indicadores = CAST(:features AS jsonb) "
+            "WHERE nratendimento = :admission"
+        ),
+        {
+            "features": (
+                None if courses is None else json.dumps({"courses": courses})
+            ),
+            "admission": admission_number,
+        },
+    )
+    session_commit()
+
+
+def _course(aware_level, end_days=None, **extra):
+    """A running course as the rule keeps it: its AWaRe level and when its
+    last order ends (days from now; None for an open-ended order)"""
+    end = None if end_days is None else (datetime.now() + timedelta(days=end_days))
+    return {
+        "awareLevel": aware_level,
+        "start": (datetime.now() - timedelta(days=3)).isoformat(),
+        "end": None if end is None else end.isoformat(),
+        **extra,
+    }
+
+
+def test_worklist_brings_aware_score_of_the_rule(
+    client, infection_controller_headers, infection_control, admission
+):
+    """The rule keeps the running course with its AWaRe level, and the
+    worklist sums its weight: an antimicrobial without a level weighs as
+    Access"""
+    _prescribe_today(admission)
+    features = session.execute(
+        text(
+            "SELECT indicadores FROM demo.ci_atendimento "
+            "WHERE nratendimento = :admission"
+        ),
+        {"admission": admission},
+    ).scalar()
+    levels = [course.get("awareLevel") for course in features["courses"]]
+
+    data = _worklist(client, infection_controller_headers, admission)
+
+    assert [a["awareScore"] for a in data["admissions"]] == [
+        sum(
+            AWARE_SCORE_WEIGHTS.get(level, AWARE_SCORE_UNCLASSIFIED_WEIGHT)
+            for level in levels
+        )
+    ]
+
+
+def test_worklist_orders_by_aware_score(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+    third_admission,
+):
+    """The AWaRe score sums the weight of each antimicrobial still prescribed
+    by its group, whatever its treatment day: a course kept only for the gap
+    tolerance doesn't count, one exempt from review does. Ordered by it, the
+    highest comes first and a record the rule never ran on last"""
+    for admission_number in (admission, second_admission, third_admission):
+        _prescribe_today(admission_number)
+    # Watch with Watch (open-ended): 2 + 2
+    _set_courses(admission, [_course(2, end_days=1), _course(2)])
+    # Reserve, an unclassified one exempt from review, and an Access one that
+    # already ended (kept for the gap tolerance): 4 + 1
+    _set_courses(
+        second_admission,
+        [
+            _course(3, end_days=1),
+            _course(None, end_days=1, reviewRequired=False),
+            _course(1, end_days=-1),
+        ],
+    )
+    _set_courses(third_admission, None)
+
+    def listed(**params):
+        response = client.post(
+            "/infection-control/admissions",
+            json={
+                "status": [PENDING, REVISED],
+                "admissionNumbers": [admission, second_admission, third_admission],
+                **params,
+            },
+            headers=infection_controller_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+        return [
+            (a["admissionNumber"], a["awareScore"])
+            for a in response.get_json()["data"]["admissions"]
+        ]
+
+    assert listed(orderBy="awareScore") == [
+        (second_admission, 5),
+        (admission, 4),
+        (third_admission, None),
+    ]
+    assert listed(orderBy="awareScore", limit=1) == [(second_admission, 5)]
+    # reversed: the lowest first, none still last
+    assert listed(orderBy="awareScore", orderDirection="asc") == [
+        (admission, 4),
+        (second_admission, 5),
+        (third_admission, None),
+    ]
+
+
+def test_worklist_orders_by_aware_score_open_first(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+):
+    """Ordered by AWaRe score, the open admissions still come first; a record
+    with nothing still prescribed scores 0"""
+    for admission_number in (admission, second_admission):
+        _prescribe_today(admission_number)
+    _set_courses(admission, [_course(1, end_days=-1)])
+    _set_courses(second_admission, [_course(3, end_days=1)])
+    _close(second_admission, days_ago=20)
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={
+            "status": [PENDING, REVISED, CLOSED],
+            "admissionNumbers": [admission, second_admission],
+            "orderBy": "awareScore",
+        },
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [
+        (a["admissionNumber"], a["awareScore"])
+        for a in response.get_json()["data"]["admissions"]
+    ] == [(admission, 0), (second_admission, 4)]
 
 
 def test_worklist_refuses_an_unknown_order(

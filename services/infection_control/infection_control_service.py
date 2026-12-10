@@ -1472,7 +1472,7 @@ def _serialize_worklist_status(
 def list_admissions(request_data: InfectionControlListRequest):
     """Followed admissions for the worklist: the open ones longest in their
     status first, then the closed ones latest closed first (or the highest
-    global score first, request_data.orderBy)"""
+    global score or AWaRe score first, request_data.orderBy)"""
     _check_feature()
 
     statuses = request_data.status or [
@@ -1503,6 +1503,9 @@ def list_admissions(request_data: InfectionControlListRequest):
                 "department": row.department,
                 # of the latest prescription-day, as the prioritization shows it
                 "globalScore": row.global_score,
+                # of the antimicrobials still prescribed, as the rule last saw
+                # them (indicadores)
+                "awareScore": row.aware_score,
                 **_serialize_worklist_status(
                     admission, pendings_by_admission, validity
                 ),

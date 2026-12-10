@@ -123,10 +123,11 @@ class InfectionControlListRequest(BaseModel):
     # ones longest in their status first, then the closed ones latest closed
     # first) or "globalScore" (the open ones still first, each group the
     # highest global score of the latest prescription-day first, none last,
-    # then as "status")
-    orderBy: Literal["status", "globalScore"] = "status"
-    # "desc" the order above; "asc" reverses its key: the lowest global score
-    # first (none still last), or the open ones shortest in their status
+    # then as "status") or "awareScore" (the same with the AWaRe score of the
+    # antimicrobials still prescribed)
+    orderBy: Literal["status", "globalScore", "awareScore"] = "status"
+    # "desc" the order above; "asc" reverses its key: the lowest score first
+    # (none still last), or the open ones shortest in their status
     # first, then the closed ones earliest closed first (the open ones always
     # before the closed ones)
     orderDirection: Literal["desc", "asc"] = "desc"
