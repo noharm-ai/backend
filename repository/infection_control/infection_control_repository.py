@@ -32,11 +32,16 @@ from models.infection_control import (
     InfectionControlPending,
     InfectionControlReview,
 )
+from models.infection_control_config import (
+    AWARE_SCORE_UNCLASSIFIED_WEIGHT,
+    AWARE_SCORE_WEIGHTS,
+)
 from models.main import Drug, DrugAttributes, db
 from models.prescription import Intervention, Patient, Prescription, PrescriptionDrug
 from models.requests.infection_control_request import (
     AntimicrobialCriterionRequest,
     InfectionControlListRequest,
+    WorklistOrderRequest,
 )
 from utils import db_utils
 
@@ -570,6 +575,37 @@ def _running_course(conditions: list):
     )
 
 
+def _aware_score(now: datetime):
+    """The AWaRe score of a record, to order the worklist by: the sum of the
+    AWaRe weights (AWARE_SCORE_WEIGHTS) of the courses kept on it (indicadores)
+    that are still prescribed at `now` (end not reached, or none: an open-ended
+    CPOE order), exempt from review or not; the treatment day doesn't count. 0
+    when none is, null while the rule never ran on the record (no courses
+    kept). The value each row shows is worked out in Python from the same
+    indicadores (infection_control_service._aware_score): keep the two alike"""
+    courses = InfectionControlAdmission.features["courses"]
+    course = func.jsonb_array_elements(courses).table_valued(column("value", JSONB))
+    course = course.alias("aware_course")
+    value = course.c.value
+    weight = case(
+        AWARE_SCORE_WEIGHTS,
+        value=value["awareLevel"].astext.cast(Integer),
+        else_=AWARE_SCORE_UNCLASSIFIED_WEIGHT,
+    )
+    total = (
+        select(func.coalesce(func.sum(weight), 0))
+        .select_from(course)
+        .where(
+            or_(
+                value["end"].astext.is_(None),
+                value["end"].astext.cast(DateTime) > now,
+            )
+        )
+        .scalar_subquery()
+    )
+    return case((func.jsonb_typeof(courses) == "array", total), else_=None)
+
+
 def _criterion_conditions(criterion: AntimicrobialCriterionRequest, now: datetime):
     """The conditions a course meets for one antimicrobial criterion: any of
     its drugs or substances, on a treatment day of its range"""
@@ -741,6 +777,38 @@ def _worklist_query(
     return _filter_admissions(query=query, filters=filters, now=now)
 
 
+def _worklist_order(filters: InfectionControlListRequest, global_score, now: datetime):
+    """The ORDER BY of the worklist (list_admissions): the open ones first,
+    then each key of filters.worklist_order() in turn, "status" breaking the
+    ties left when it is not among them, then the admission number"""
+    is_closed = (
+        InfectionControlAdmission.status == InfectionControlStatusEnum.CLOSED.value
+    )
+    open_since = case((is_closed, None), else_=InfectionControlAdmission.status_date)
+    closed_at = case((is_closed, InfectionControlAdmission.status_date), else_=None)
+    keys = filters.worklist_order()
+    if all(key.by != "status" for key in keys):
+        keys = [*keys, WorklistOrderRequest(by="status")]
+
+    order = [is_closed]
+    for key in keys:
+        reverse = key.direction == "asc"
+        if key.by == "status":
+            # one of the two is null on each row: the open ones by the time
+            # in their status, the closed ones by when they closed
+            order += (
+                [open_since.desc().nulls_last(), closed_at.asc()]
+                if reverse
+                else [open_since.asc(), closed_at.desc()]
+            )
+        else:
+            # the AWaRe score only in the order, worked out once a row
+            score = global_score if key.by == "globalScore" else _aware_score(now)
+            order.append((score.asc() if reverse else score.desc()).nulls_last())
+    order.append(InfectionControlAdmission.admission_number)
+    return order
+
+
 def list_admissions(
     statuses: list[int],
     filters: InfectionControlListRequest,
@@ -748,14 +816,15 @@ def list_admissions(
 ):
     """Followed admissions with the given statuses matching the worklist
     filters, with the bed, department and global score of their latest
-    prescription-day. The open ones first, longest in their status first, then
-    the closed ones, latest closed first; with filters.orderBy "globalScore",
-    the open ones still first (a closed record's score is of its last day
-    followed, stale), each group the highest global score first (none last),
-    then in that order.
-    filters.orderDirection "asc" reverses the key of the order chosen: the
-    lowest score first (none still last), or the open ones shortest in their
-    status first and the closed ones earliest closed first"""
+    prescription-day, in the order filters.worklist_order() asks for: the open
+    ones always first (a closed record's scores are of its last day followed,
+    stale), then by each key in turn (WorklistOrderRequest): "status" the open
+    ones longest in their status first and the closed ones latest closed
+    first, "globalScore" the highest global score first, "awareScore" the
+    highest AWaRe score of the antimicrobials still prescribed (_aware_score)
+    first, a score none has last; "asc" reverses a key, a missing score still
+    last. Without "status" among the keys, it breaks the ties left, then the
+    admission number"""
     # through numeric, so a score kept as "12.0" reads as 12 instead of failing
     # the whole list
     global_score = (
@@ -787,31 +856,7 @@ def list_admissions(
         )
     )
 
-    is_closed = (
-        InfectionControlAdmission.status == InfectionControlStatusEnum.CLOSED.value
-    )
-    reverse = filters.orderDirection == "asc"
-    status_order = [
-        # the open ones first, longest in their status first
-        is_closed,
-        case((is_closed, None), else_=InfectionControlAdmission.status_date),
-        # then the closed ones, latest closed first
-        InfectionControlAdmission.status_date.desc(),
-    ]
-    if filters.orderBy == "globalScore":
-        score = global_score.asc() if reverse else global_score.desc()
-        order = [is_closed, score.nulls_last(), *status_order[1:]]
-    elif reverse:
-        order = [
-            is_closed,
-            case((is_closed, None), else_=InfectionControlAdmission.status_date)
-            .desc()
-            .nulls_last(),
-            InfectionControlAdmission.status_date,
-        ]
-    else:
-        order = status_order
-    order.append(InfectionControlAdmission.admission_number)
+    order = _worklist_order(filters=filters, global_score=global_score, now=now)
 
     return query.order_by(*order).limit(filters.limit).offset(filters.offset).all()
 

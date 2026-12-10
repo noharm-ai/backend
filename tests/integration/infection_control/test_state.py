@@ -1,5 +1,6 @@
 """Tests: infection control follow-up, the admission state and the worklist"""
 
+import json
 from datetime import datetime, timedelta
 
 from sqlalchemy import text
@@ -203,13 +204,10 @@ def test_worklist_filters_by_segment(
     assert listed(idSegment=[ADULT_SEGMENT]) == [admission]
     assert listed(idSegment=[CPOE_SEGMENT]) == []
     assert listed(idSegment=[ADULT_SEGMENT, CPOE_SEGMENT]) == [admission]
-    assert (
-        listed(
-            idSegment=[ADULT_SEGMENT],
-            idDepartment=[DEPARTMENT_BY_SEGMENT[ADULT_SEGMENT]],
-        )
-        == [admission]
-    )
+    assert listed(
+        idSegment=[ADULT_SEGMENT],
+        idDepartment=[DEPARTMENT_BY_SEGMENT[ADULT_SEGMENT]],
+    ) == [admission]
     assert (
         listed(
             idSegment=[CPOE_SEGMENT],
@@ -637,6 +635,219 @@ def test_worklist_orders_by_global_score_open_first(
         (a["admissionNumber"], a["globalScore"])
         for a in response.get_json()["data"]["admissions"]
     ] == [(admission, 12), (second_admission, 95)]
+
+
+def _set_courses(admission_number, courses):
+    """Keep running courses on the record as the rule does (indicadores), or
+    none at all (None: a record the rule never ran on)"""
+    session.execute(
+        text(
+            "UPDATE demo.ci_atendimento SET indicadores = CAST(:features AS jsonb) "
+            "WHERE nratendimento = :admission"
+        ),
+        {
+            "features": None if courses is None else json.dumps({"courses": courses}),
+            "admission": admission_number,
+        },
+    )
+    session_commit()
+
+
+def _course(aware_level, end_days=None, **extra):
+    """A running course as the rule keeps it: its AWaRe level and when its
+    last order ends (days from now; None for an open-ended order)"""
+    end = None if end_days is None else (datetime.now() + timedelta(days=end_days))
+    return {
+        "awareLevel": aware_level,
+        "start": (datetime.now() - timedelta(days=3)).isoformat(),
+        "end": None if end is None else end.isoformat(),
+        **extra,
+    }
+
+
+def test_worklist_orders_by_aware_score(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+    third_admission,
+):
+    """The AWaRe score sums the weight of each antimicrobial still prescribed
+    by its group, whatever its treatment day: a course kept only for the gap
+    tolerance doesn't count, one exempt from review does. Ordered by it, the
+    highest comes first and a record the rule never ran on last"""
+    for admission_number in (admission, second_admission, third_admission):
+        _prescribe_today(admission_number)
+    # Watch with Watch (open-ended): 2 + 2
+    _set_courses(admission, [_course(2, end_days=1), _course(2)])
+    # Reserve, an unclassified one exempt from review, and an Access one that
+    # already ended (kept for the gap tolerance): 4 + 1
+    _set_courses(
+        second_admission,
+        [
+            _course(3, end_days=1),
+            _course(None, end_days=1, reviewRequired=False),
+            _course(1, end_days=-1),
+        ],
+    )
+    _set_courses(third_admission, None)
+
+    def listed(**params):
+        """The three admissions in the worklist's order, with their AWaRe score"""
+        response = client.post(
+            "/infection-control/admissions",
+            json={
+                "status": [PENDING, REVISED],
+                "admissionNumbers": [admission, second_admission, third_admission],
+                **params,
+            },
+            headers=infection_controller_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+        return [
+            (a["admissionNumber"], a["awareScore"])
+            for a in response.get_json()["data"]["admissions"]
+        ]
+
+    assert listed(orderBy="awareScore") == [
+        (second_admission, 5),
+        (admission, 4),
+        (third_admission, None),
+    ]
+    assert listed(orderBy="awareScore", limit=1) == [(second_admission, 5)]
+    # reversed: the lowest first, none still last
+    assert listed(orderBy="awareScore", orderDirection="asc") == [
+        (admission, 4),
+        (second_admission, 5),
+        (third_admission, None),
+    ]
+
+
+def test_worklist_orders_by_aware_score_open_first(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+):
+    """Ordered by AWaRe score, the open admissions still come first; a record
+    with nothing still prescribed scores 0"""
+    for admission_number in (admission, second_admission):
+        _prescribe_today(admission_number)
+    _set_courses(admission, [_course(1, end_days=-1)])
+    _set_courses(second_admission, [_course(3, end_days=1)])
+    _close(second_admission, days_ago=20)
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={
+            "status": [PENDING, REVISED, CLOSED],
+            "admissionNumbers": [admission, second_admission],
+            "orderBy": "awareScore",
+        },
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [
+        (a["admissionNumber"], a["awareScore"])
+        for a in response.get_json()["data"]["admissions"]
+    ] == [(admission, 0), (second_admission, 4)]
+
+
+def test_status_list_brings_aware_score(
+    client, infection_controller_headers, infection_control, admission
+):
+    """The status refresh brings the AWaRe score too: a review saved in the
+    patient tab runs the rule, which rewrites the running courses"""
+    _prescribe_today(admission)
+    _set_courses(admission, [_course(3, end_days=1), _course(2, end_days=-1)])
+
+    response = _status_list(client, infection_controller_headers, [admission])
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [
+        (row["awareScore"], row["awareScoreLevel"])
+        for row in response.get_json()["data"]
+    ] == [(4, 3)]
+
+
+def test_worklist_orders_by_several_keys(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+    third_admission,
+):
+    """The worklist orders by each key in turn, the next breaking the ties of
+    the one before; by default the highest AWaRe score first, then the
+    longest in their status"""
+    for admission_number in (admission, second_admission, third_admission):
+        _prescribe_today(admission_number)
+    # AWaRe 4 (Watch + Watch), 5 (Reserve + Access), 4 (Reserve)
+    _set_courses(admission, [_course(2, end_days=1), _course(2)])
+    _set_courses(second_admission, [_course(3, end_days=1), _course(1, end_days=1)])
+    _set_courses(third_admission, [_course(3, end_days=1)])
+    _set_global_score(admission, 50)
+    _set_global_score(second_admission, 50)
+    _set_global_score(third_admission, 10)
+
+    def listed(order=None):
+        """The three admissions in the order asked for (none: the default)"""
+        response = client.post(
+            "/infection-control/admissions",
+            json={
+                "status": [PENDING, REVISED],
+                "admissionNumbers": [admission, second_admission, third_admission],
+                **({} if order is None else {"order": order}),
+            },
+            headers=infection_controller_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+        return [a["admissionNumber"] for a in response.get_json()["data"]["admissions"]]
+
+    # the first two tie on 4: the longest in their status first
+    assert listed() == [second_admission, admission, third_admission]
+    assert listed([{"by": "awareScore", "direction": "desc"}, {"by": "status"}]) == [
+        second_admission,
+        admission,
+        third_admission,
+    ]
+    # the tie broken the other way: the shortest in their status first
+    assert listed([{"by": "awareScore"}, {"by": "status", "direction": "asc"}]) == [
+        second_admission,
+        third_admission,
+        admission,
+    ]
+    assert listed(
+        [{"by": "globalScore"}, {"by": "awareScore", "direction": "asc"}]
+    ) == [admission, second_admission, third_admission]
+    # without "status", it still breaks the ties left
+    assert listed([{"by": "globalScore"}]) == [
+        admission,
+        second_admission,
+        third_admission,
+    ]
+
+
+def test_worklist_refuses_an_order_key_twice(
+    client, infection_controller_headers, infection_control, admission
+):
+    """Each key of the order at most once, at most three"""
+    for order in (
+        [{"by": "status"}, {"by": "status", "direction": "asc"}],
+        [{"by": "name"}],
+        [{"by": "status", "direction": "up"}],
+    ):
+        response = client.post(
+            "/infection-control/admissions",
+            json={"status": [PENDING], "order": order},
+            headers=infection_controller_headers,
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, order
 
 
 def test_worklist_refuses_an_unknown_order(
