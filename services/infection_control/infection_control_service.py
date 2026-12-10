@@ -34,6 +34,10 @@ from models.infection_control import (
     InfectionControlPending,
     InfectionControlReview,
 )
+from models.infection_control_config import (
+    AWARE_SCORE_UNCLASSIFIED_WEIGHT,
+    AWARE_SCORE_WEIGHTS,
+)
 from models.main import User, db
 from models.prescription import Prescription, PrescriptionClinicalNote
 from models.requests.infection_control_request import (
@@ -1452,8 +1456,34 @@ def _worklist_status(
     return pendings_by_admission, validity
 
 
+def _aware_score(features: dict | None, now: datetime) -> int | None:
+    """The AWaRe score of a record: the sum of the AWaRe weights
+    (AWARE_SCORE_WEIGHTS) of the courses the rule last kept on it (indicadores)
+    that are still prescribed at `now` (no end, an open-ended CPOE order, or
+    one not reached), exempt from review or not; the treatment day doesn't
+    count. 0 when none is, None while the rule never ran on the record (no
+    courses kept). An end that can't be read counts as running. The worklist
+    orders by the same sum in SQL (infection_control_repository._aware_score):
+    keep the two alike"""
+    courses = (features or {}).get("courses")
+    if not isinstance(courses, list):
+        return None
+    score = 0
+    for course in courses:
+        end = _naive_datetime(course.get("end"))
+        if end is not None and end <= now:
+            continue
+        score += AWARE_SCORE_WEIGHTS.get(
+            course.get("awareLevel"), AWARE_SCORE_UNCLASSIFIED_WEIGHT
+        )
+    return score
+
+
 def _serialize_worklist_status(
-    admission: InfectionControlAdmission, pendings_by_admission: dict, validity: dict
+    admission: InfectionControlAdmission,
+    pendings_by_admission: dict,
+    validity: dict,
+    now: datetime,
 ) -> dict:
     """What a review, a manual follow or the rule changes on a worklist row"""
     return {
@@ -1465,6 +1495,8 @@ def _serialize_worklist_status(
             validity.get(admission.admission_number)
         ),
         "pendings": pendings_by_admission.get(admission.admission_number, []),
+        # the review save and the rule rewrite the running courses
+        "awareScore": _aware_score(admission.features, now),
     }
 
 
@@ -1503,11 +1535,8 @@ def list_admissions(request_data: InfectionControlListRequest):
                 "department": row.department,
                 # of the latest prescription-day, as the prioritization shows it
                 "globalScore": row.global_score,
-                # of the antimicrobials still prescribed, as the rule last saw
-                # them (indicadores)
-                "awareScore": row.aware_score,
                 **_serialize_worklist_status(
-                    admission, pendings_by_admission, validity
+                    admission, pendings_by_admission, validity, now
                 ),
             }
         )
@@ -1535,10 +1564,11 @@ def list_admissions_status(request_data: InfectionControlStatusListRequest):
     admissions = infection_control_repository.get_admissions(
         admission_numbers=admission_numbers
     )
-    pendings_by_admission, validity = _worklist_status(admissions, datetime.now())
+    now = datetime.now()
+    pendings_by_admission, validity = _worklist_status(admissions, now)
 
     return [
-        _serialize_worklist_status(admission, pendings_by_admission, validity)
+        _serialize_worklist_status(admission, pendings_by_admission, validity, now)
         for admission in admissions
     ]
 

@@ -7,10 +7,6 @@ from sqlalchemy import text
 
 from models.enums import AntimicrobialEvaluationStatusEnum
 from models.main import db
-from repository.infection_control.infection_control_repository import (
-    AWARE_SCORE_UNCLASSIFIED_WEIGHT,
-    AWARE_SCORE_WEIGHTS,
-)
 from services.infection_control import infection_control_service
 from tests.conftest import session, session_commit
 from tests.integration.infection_control.helpers import (
@@ -653,9 +649,7 @@ def _set_courses(admission_number, courses):
             "WHERE nratendimento = :admission"
         ),
         {
-            "features": (
-                None if courses is None else json.dumps({"courses": courses})
-            ),
+            "features": None if courses is None else json.dumps({"courses": courses}),
             "admission": admission_number,
         },
     )
@@ -672,32 +666,6 @@ def _course(aware_level, end_days=None, **extra):
         "end": None if end is None else end.isoformat(),
         **extra,
     }
-
-
-def test_worklist_brings_aware_score_of_the_rule(
-    client, infection_controller_headers, infection_control, admission
-):
-    """The rule keeps the running course with its AWaRe level, and the
-    worklist sums its weight: an antimicrobial without a level weighs as
-    Access"""
-    _prescribe_today(admission)
-    features = session.execute(
-        text(
-            "SELECT indicadores FROM demo.ci_atendimento "
-            "WHERE nratendimento = :admission"
-        ),
-        {"admission": admission},
-    ).scalar()
-    levels = [course.get("awareLevel") for course in features["courses"]]
-
-    data = _worklist(client, infection_controller_headers, admission)
-
-    assert [a["awareScore"] for a in data["admissions"]] == [
-        sum(
-            AWARE_SCORE_WEIGHTS.get(level, AWARE_SCORE_UNCLASSIFIED_WEIGHT)
-            for level in levels
-        )
-    ]
 
 
 def test_worklist_orders_by_aware_score(
@@ -729,6 +697,7 @@ def test_worklist_orders_by_aware_score(
     _set_courses(third_admission, None)
 
     def listed(**params):
+        """The three admissions in the worklist's order, with their AWaRe score"""
         response = client.post(
             "/infection-control/admissions",
             json={
@@ -788,6 +757,20 @@ def test_worklist_orders_by_aware_score_open_first(
         (a["admissionNumber"], a["awareScore"])
         for a in response.get_json()["data"]["admissions"]
     ] == [(admission, 0), (second_admission, 4)]
+
+
+def test_status_list_brings_aware_score(
+    client, infection_controller_headers, infection_control, admission
+):
+    """The status refresh brings the AWaRe score too: a review saved in the
+    patient tab runs the rule, which rewrites the running courses"""
+    _prescribe_today(admission)
+    _set_courses(admission, [_course(3, end_days=1), _course(2, end_days=-1)])
+
+    response = _status_list(client, infection_controller_headers, [admission])
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [row["awareScore"] for row in response.get_json()["data"]] == [4]
 
 
 def test_worklist_refuses_an_unknown_order(

@@ -24,7 +24,6 @@ from sqlalchemy.orm import undefer
 from models.appendix import Department, Frequency, InterventionReason, MeasureUnit
 from models.enums import (
     AntimicrobialEvaluationStatusEnum,
-    AntimicrobialLevelEnum,
     InfectionControlStatusEnum,
 )
 from models.infection_control import (
@@ -32,6 +31,10 @@ from models.infection_control import (
     InfectionControlAdmission,
     InfectionControlPending,
     InfectionControlReview,
+)
+from models.infection_control_config import (
+    AWARE_SCORE_UNCLASSIFIED_WEIGHT,
+    AWARE_SCORE_WEIGHTS,
 )
 from models.main import Drug, DrugAttributes, db
 from models.prescription import Intervention, Patient, Prescription, PrescriptionDrug
@@ -571,27 +574,14 @@ def _running_course(conditions: list):
     )
 
 
-# the weight of each AWaRe group (AntimicrobialLevelEnum) in the worklist's
-# AWaRe score (_aware_score): the more restricted the group, the heavier
-AWARE_SCORE_WEIGHTS = {
-    AntimicrobialLevelEnum.ACCESS.value: 1,
-    AntimicrobialLevelEnum.WATCH.value: 2,
-    AntimicrobialLevelEnum.RESERVE.value: 4,
-    AntimicrobialLevelEnum.NOT_RECOMMENDED.value: 4,
-}
-# an antimicrobial without a group (substance not curated yet, or outside
-# AWaRe, e.g. an antifungal) weighs as Access
-AWARE_SCORE_UNCLASSIFIED_WEIGHT = 1
-
-
 def _aware_score(now: datetime):
-    """The AWaRe score of a record: the sum of the AWaRe weights
-    (AWARE_SCORE_WEIGHTS) of the courses kept on it (indicadores) that are
-    still prescribed at `now` (end not reached, or none: an open-ended CPOE
-    order), exempt from review or not; the treatment day doesn't count. 0 when
-    none is, null while the rule never ran on the record (no courses kept).
-    Read from what the rule last saw, as the worklist filters are: no new
-    query"""
+    """The AWaRe score of a record, to order the worklist by: the sum of the
+    AWaRe weights (AWARE_SCORE_WEIGHTS) of the courses kept on it (indicadores)
+    that are still prescribed at `now` (end not reached, or none: an open-ended
+    CPOE order), exempt from review or not; the treatment day doesn't count. 0
+    when none is, null while the rule never ran on the record (no courses
+    kept). The value each row shows is worked out in Python from the same
+    indicadores (infection_control_service._aware_score): keep the two alike"""
     courses = InfectionControlAdmission.features["courses"]
     course = func.jsonb_array_elements(courses).table_valued(column("value", JSONB))
     course = course.alias("aware_course")
@@ -809,7 +799,6 @@ def list_admissions(
     global_score = (
         Prescription.features["globalScore"].astext.cast(Numeric).cast(Integer)
     )
-    aware_score = _aware_score(now=now)
     query = (
         _worklist_query(
             entities=[
@@ -818,7 +807,6 @@ def list_admissions(
                 Prescription.bed.label("bed"),
                 Department.name.label("department"),
                 global_score.label("global_score"),
-                aware_score.label("aware_score"),
             ],
             statuses=statuses,
             filters=filters,
@@ -848,9 +836,10 @@ def list_admissions(
         # then the closed ones, latest closed first
         InfectionControlAdmission.status_date.desc(),
     ]
-    scores = {"globalScore": global_score, "awareScore": aware_score}
-    if filters.orderBy in scores:
-        key = scores[filters.orderBy]
+    if filters.orderBy in ("globalScore", "awareScore"):
+        # the AWaRe score only in the order, so it runs once a row and only
+        # when asked for
+        key = global_score if filters.orderBy == "globalScore" else _aware_score(now)
         score = key.asc() if reverse else key.desc()
         order = [is_closed, score.nulls_last(), *status_order[1:]]
     elif reverse:

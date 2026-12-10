@@ -428,3 +428,26 @@ def test_active_course_without_an_end_kept(
     assert _listed(
         client, infection_controller_headers, admission, activeCourse=True
     ) == [admission]
+
+
+def test_worklist_aware_score_of_the_rule(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    antimicrobial_substance,
+):
+    """The rule keeps the running course with the AWaRe level of its
+    substance (Reserve), and the worklist weighs it 4"""
+    _prescribe_today(admission)
+    courses = _record(admission)["indicadores"]["courses"]
+    assert [course["awareLevel"] for course in courses] == [AWARE_RESERVE]
+
+    response = client.post(
+        "/infection-control/admissions",
+        json={"status": [PENDING], "admissionNumbers": [admission]},
+        headers=infection_controller_headers,
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.get_json()
+    assert [a["awareScore"] for a in response.get_json()["data"]["admissions"]] == [4]
