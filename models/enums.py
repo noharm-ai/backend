@@ -38,6 +38,12 @@ class MemoryEnum(Enum):
     INFECTION_CONTROL_TIMELINE_EXAMS_PREVIOUS = (
         "infection-control-timeline-exams-previous"
     )
+    # whether each fixed trigger of a drug evaluation (expiry, posology,
+    # culture) starts on in a new evaluation (TriggerDefaultsData)
+    INFECTION_CONTROL_TRIGGER_DEFAULTS = "infection-control-trigger-defaults"
+    INFECTION_CONTROL_TRIGGER_DEFAULTS_PREVIOUS = (
+        "infection-control-trigger-defaults-previous"
+    )
     # the schema params (models/schema_params.py): written only by admin
     SCHEMA_PARAMS = "schema-params"
 

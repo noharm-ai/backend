@@ -238,3 +238,38 @@ def parse_timeline_exams(value) -> TimelineExamsData | None:
     except Exception:  # noqa: BLE001 - the timeline opens with the default
         logger.backend_logger.warning("invalid infection control timeline exams")
         return None
+
+
+# --- trigger defaults ---
+
+
+class TriggerDefaultsData(BaseModel):
+    """Whether each fixed trigger of a drug evaluation starts on when the drug
+    is evaluated for the first time, kept in the schema's memoria (kind
+    MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS, one record; GET/PUT
+    /infection-control/trigger-defaults): the evaluation expiring (EXPIRED),
+    the posology changing (POSOLOGY_CHANGED) and a culture result released
+    (CULTURE_RESULT). Only the review form reads them: a drug evaluated before
+    starts with the choices of its last evaluation, and the rule reads each
+    evaluation's own triggers. No record turns them all on, as before the
+    setting existed.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    expired: bool = True
+    posologyChanged: bool = True
+    cultureResult: bool = True
+
+
+def parse_trigger_defaults(value) -> TriggerDefaultsData:
+    """The trigger defaults kept in memoria; a record that can't be read turns
+    them all on (as with no record), and is logged"""
+    if value is None:
+        return TriggerDefaultsData()
+
+    try:
+        return TriggerDefaultsData.model_validate(value)
+    except Exception:  # noqa: BLE001 - the review opens with the triggers on
+        logger.backend_logger.warning("invalid infection control trigger defaults")
+        return TriggerDefaultsData()

@@ -67,6 +67,7 @@ from services.infection_control import (
     exam_trigger_service,
     review_exception_service,
     timeline_exam_service,
+    trigger_default_service,
 )
 from services.infection_control import (
     infection_control_status_service as rule,
@@ -446,6 +447,8 @@ def get_admission_view(admission_number: int, user_context: User):
         "followUp": follow_up,
         # the exams the timeline opens with, chosen by the schema
         "timelineExams": timeline_exam_service.load(),
+        # whether each fixed trigger starts on in a new drug evaluation
+        "triggerDefaults": trigger_default_service.load(),
     }
 
 

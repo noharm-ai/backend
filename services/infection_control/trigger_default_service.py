@@ -1,0 +1,120 @@
+"""Service: whether each fixed trigger starts on in a new drug evaluation
+
+A drug evaluation watches optional triggers that send the patient back to
+pending: the evaluation expiring (EXPIRED), the posology changing
+(POSOLOGY_CHANGED), a culture result released (CULTURE_RESULT), and the exam
+trigger rules (exam_trigger_service, each with its own enabledByDefault). The
+review form turns the fixed ones on for a drug evaluated for the first time as
+the schema chooses here (models/infection_control_config.py,
+TriggerDefaultsData), in its memoria (kind
+MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS, an admin kind: only this service
+writes it, and only for WRITE_INFECTION_CONTROL). A drug evaluated before
+starts with the choices of its last evaluation. Without a record (or with one
+that can't be read) they all start on, as before the setting existed.
+
+The admission view sends the defaults (load) with the timeline, so the review
+opens with them. Only the form reads them: the rule reads each evaluation's
+own triggers, so a change never touches an evaluation already made. Saving a
+change keeps the version it replaces (kind
+INFECTION_CONTROL_TRIGGER_DEFAULTS_PREVIOUS, see settings_version_service); a
+save that changes nothing writes nothing.
+"""
+
+from datetime import datetime
+
+from decorators.has_permission_decorator import Permission, has_permission
+from exception.validation_error import ValidationError
+from models.enums import FeatureEnum, MemoryEnum
+from models.infection_control_config import (
+    TriggerDefaultsData,
+    parse_trigger_defaults,
+)
+from models.main import User
+from models.requests.infection_control_request import TriggerDefaultsSaveRequest
+from repository.infection_control import settings_repository
+from services import feature_service
+from services.infection_control import settings_version_service
+from services.infection_control.settings_version_service import SettingVersions
+from utils import status
+
+
+def _defaults(record) -> TriggerDefaultsData:
+    """The defaults a record keeps (all on without one)"""
+    return parse_trigger_defaults(record.value if record else None)
+
+
+def load() -> dict:
+    """Whether each fixed trigger starts on in a new evaluation. No permission
+    check: the admission view has one"""
+    return _defaults(
+        settings_repository.get_record(MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS)
+    ).model_dump()
+
+
+def _versions() -> SettingVersions:
+    """The defaults kept and the version they replaced"""
+    return settings_version_service.load(
+        kind=MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS,
+        previous_kind=MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS_PREVIOUS,
+    )
+
+
+def _check_feature():
+    """The infection control must be on for the schema"""
+    if not feature_service.has_feature(FeatureEnum.INFECTION_CONTROL):
+        raise ValidationError(
+            "Controle de infecção não está habilitado",
+            "errors.businessRules",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+
+def _view(versions: SettingVersions) -> dict:
+    """The defaults in force, when and by whom they were saved and the
+    version they replaced (previous, None without one)"""
+    responsible = settings_version_service.responsible_names(versions)
+    previous = versions.previous
+
+    return {
+        **_defaults(versions.record).model_dump(),
+        **settings_version_service.saved_by(versions.record, responsible),
+        "previous": (
+            {
+                **_defaults(previous).model_dump(),
+                **settings_version_service.saved_by(previous, responsible),
+            }
+            if previous is not None
+            else None
+        ),
+    }
+
+
+@has_permission(Permission.READ_INFECTION_CONTROL)
+def get_trigger_defaults():
+    """Whether each fixed trigger starts on in a new evaluation"""
+    _check_feature()
+
+    return _view(_versions())
+
+
+@has_permission(Permission.WRITE_INFECTION_CONTROL)
+def save_trigger_defaults(request_data: TriggerDefaultsSaveRequest, user_context: User):
+    """Replace whether each fixed trigger starts on in a new evaluation,
+    keeping the version replaced"""
+    _check_feature()
+
+    versions = _versions()
+    requested = TriggerDefaultsData(**request_data.model_dump())
+
+    if requested == _defaults(versions.record):
+        # nothing changed: the previous version stays the one before
+        return _view(versions)
+
+    settings_version_service.save(
+        versions,
+        value=requested.model_dump(),
+        user_id=user_context.id,
+        now=datetime.now(),
+    )
+
+    return _view(versions)

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StrictBool
 from pydantic_core import PydanticCustomError
 
 from models.infection_control_config import (
@@ -231,3 +231,12 @@ class TimelineExamsSaveRequest(BaseModel):
         default=[], max_length=MAX_TIMELINE_EXAMS
     )
     default: bool = False
+
+
+class TriggerDefaultsSaveRequest(BaseModel):
+    """Whether each fixed trigger starts on in a new drug evaluation,
+    replacing what was kept"""
+
+    expired: StrictBool
+    posologyChanged: StrictBool
+    cultureResult: StrictBool

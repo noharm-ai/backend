@@ -24,6 +24,8 @@ class TestIsAdminMemory:
             MemoryEnum.INFECTION_CONTROL_REVIEW_EXCEPTIONS_PREVIOUS.value,
             MemoryEnum.INFECTION_CONTROL_TIMELINE_EXAMS.value,
             MemoryEnum.INFECTION_CONTROL_TIMELINE_EXAMS_PREVIOUS.value,
+            MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS.value,
+            MemoryEnum.INFECTION_CONTROL_TRIGGER_DEFAULTS_PREVIOUS.value,
         ],
     )
     def test_admin_restricted_keys_return_true(self, key):
