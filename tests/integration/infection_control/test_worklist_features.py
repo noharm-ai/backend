@@ -404,9 +404,10 @@ def test_active_course_counts_only_courses_that_need_review(
     assert response.status_code == status.HTTP_200_OK, response.get_json()
     _prescribe_today(admission, drugs=(OTHER_DRUG,))
 
-    assert _listed(
-        client, infection_controller_headers, admission, activeCourse=True
-    ) == []
+    assert (
+        _listed(client, infection_controller_headers, admission, activeCourse=True)
+        == []
+    )
 
 
 def test_active_course_without_an_end_kept(
@@ -438,7 +439,7 @@ def test_worklist_aware_score_of_the_rule(
     antimicrobial_substance,
 ):
     """The rule keeps the running course with the AWaRe level of its
-    substance (Reserve), and the worklist weighs it 4"""
+    substance (Reserve), and the worklist weighs it 4, colored as Reserve"""
     _prescribe_today(admission)
     courses = _record(admission)["indicadores"]["courses"]
     assert [course["awareLevel"] for course in courses] == [AWARE_RESERVE]
@@ -450,4 +451,7 @@ def test_worklist_aware_score_of_the_rule(
     )
 
     assert response.status_code == status.HTTP_200_OK, response.get_json()
-    assert [a["awareScore"] for a in response.get_json()["data"]["admissions"]] == [4]
+    assert [
+        (a["awareScore"], a["awareScoreLevel"])
+        for a in response.get_json()["data"]["admissions"]
+    ] == [(4, AWARE_RESERVE)]

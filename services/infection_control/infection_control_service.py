@@ -1456,27 +1456,51 @@ def _worklist_status(
     return pendings_by_admission, validity
 
 
-def _aware_score(features: dict | None, now: datetime) -> int | None:
-    """The AWaRe score of a record: the sum of the AWaRe weights
-    (AWARE_SCORE_WEIGHTS) of the courses the rule last kept on it (indicadores)
-    that are still prescribed at `now` (no end, an open-ended CPOE order, or
-    one not reached), exempt from review or not; the treatment day doesn't
-    count. 0 when none is, None while the rule never ran on the record (no
-    courses kept). An end that can't be read counts as running. The worklist
-    orders by the same sum in SQL (infection_control_repository._aware_score):
-    keep the two alike"""
+def _running_courses(features: dict | None, now: datetime) -> list[dict] | None:
+    """The courses the rule last kept on a record (indicadores) that are still
+    prescribed at `now`: no end (an open-ended CPOE order), or one not
+    reached; an end that can't be read counts as running. None while the rule
+    never ran on the record (no courses kept)"""
     courses = (features or {}).get("courses")
     if not isinstance(courses, list):
         return None
-    score = 0
+    running = []
     for course in courses:
         end = _naive_datetime(course.get("end"))
-        if end is not None and end <= now:
-            continue
-        score += AWARE_SCORE_WEIGHTS.get(
+        if end is None or end > now:
+            running.append(course)
+    return running
+
+
+def _aware_score(features: dict | None, now: datetime) -> int | None:
+    """The AWaRe score of a record: the sum of the AWaRe weights
+    (AWARE_SCORE_WEIGHTS) of its courses still prescribed (_running_courses),
+    exempt from review or not; the treatment day doesn't count. 0 when none
+    is, None while the rule never ran on the record. The worklist orders by
+    the same sum in SQL (infection_control_repository._aware_score): keep the
+    two alike"""
+    running = _running_courses(features, now)
+    if running is None:
+        return None
+    return sum(
+        AWARE_SCORE_WEIGHTS.get(
             course.get("awareLevel"), AWARE_SCORE_UNCLASSIFIED_WEIGHT
         )
-    return score
+        for course in running
+    )
+
+
+def _aware_score_level(features: dict | None, now: datetime) -> int | None:
+    """The highest AWaRe group (AntimicrobialLevelEnum) among the courses of a
+    record still prescribed (_running_courses), the color the worklist gives
+    its AWaRe score: Not recommended above Reserve, above Watch, above
+    Access. None when none of them has a group (or none is running)"""
+    levels = [
+        course.get("awareLevel")
+        for course in _running_courses(features, now) or []
+        if course.get("awareLevel") in AWARE_SCORE_WEIGHTS
+    ]
+    return max(levels) if levels else None
 
 
 def _serialize_worklist_status(
@@ -1497,14 +1521,15 @@ def _serialize_worklist_status(
         "pendings": pendings_by_admission.get(admission.admission_number, []),
         # the review save and the rule rewrite the running courses
         "awareScore": _aware_score(admission.features, now),
+        "awareScoreLevel": _aware_score_level(admission.features, now),
     }
 
 
 @has_permission(Permission.READ_INFECTION_CONTROL)
 def list_admissions(request_data: InfectionControlListRequest):
-    """Followed admissions for the worklist: the open ones longest in their
-    status first, then the closed ones latest closed first (or the highest
-    global score or AWaRe score first, request_data.orderBy)"""
+    """Followed admissions for the worklist, in the order asked for
+    (request_data.worklist_order(): by default the highest AWaRe score first,
+    then the longest in their status)"""
     _check_feature()
 
     statuses = request_data.status or [

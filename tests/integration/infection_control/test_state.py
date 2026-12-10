@@ -204,13 +204,10 @@ def test_worklist_filters_by_segment(
     assert listed(idSegment=[ADULT_SEGMENT]) == [admission]
     assert listed(idSegment=[CPOE_SEGMENT]) == []
     assert listed(idSegment=[ADULT_SEGMENT, CPOE_SEGMENT]) == [admission]
-    assert (
-        listed(
-            idSegment=[ADULT_SEGMENT],
-            idDepartment=[DEPARTMENT_BY_SEGMENT[ADULT_SEGMENT]],
-        )
-        == [admission]
-    )
+    assert listed(
+        idSegment=[ADULT_SEGMENT],
+        idDepartment=[DEPARTMENT_BY_SEGMENT[ADULT_SEGMENT]],
+    ) == [admission]
     assert (
         listed(
             idSegment=[CPOE_SEGMENT],
@@ -770,7 +767,87 @@ def test_status_list_brings_aware_score(
     response = _status_list(client, infection_controller_headers, [admission])
 
     assert response.status_code == status.HTTP_200_OK, response.get_json()
-    assert [row["awareScore"] for row in response.get_json()["data"]] == [4]
+    assert [
+        (row["awareScore"], row["awareScoreLevel"])
+        for row in response.get_json()["data"]
+    ] == [(4, 3)]
+
+
+def test_worklist_orders_by_several_keys(
+    client,
+    infection_controller_headers,
+    infection_control,
+    admission,
+    second_admission,
+    third_admission,
+):
+    """The worklist orders by each key in turn, the next breaking the ties of
+    the one before; by default the highest AWaRe score first, then the
+    longest in their status"""
+    for admission_number in (admission, second_admission, third_admission):
+        _prescribe_today(admission_number)
+    # AWaRe 4 (Watch + Watch), 5 (Reserve + Access), 4 (Reserve)
+    _set_courses(admission, [_course(2, end_days=1), _course(2)])
+    _set_courses(second_admission, [_course(3, end_days=1), _course(1, end_days=1)])
+    _set_courses(third_admission, [_course(3, end_days=1)])
+    _set_global_score(admission, 50)
+    _set_global_score(second_admission, 50)
+    _set_global_score(third_admission, 10)
+
+    def listed(order=None):
+        """The three admissions in the order asked for (none: the default)"""
+        response = client.post(
+            "/infection-control/admissions",
+            json={
+                "status": [PENDING, REVISED],
+                "admissionNumbers": [admission, second_admission, third_admission],
+                **({} if order is None else {"order": order}),
+            },
+            headers=infection_controller_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK, response.get_json()
+        return [a["admissionNumber"] for a in response.get_json()["data"]["admissions"]]
+
+    # the first two tie on 4: the longest in their status first
+    assert listed() == [second_admission, admission, third_admission]
+    assert listed([{"by": "awareScore", "direction": "desc"}, {"by": "status"}]) == [
+        second_admission,
+        admission,
+        third_admission,
+    ]
+    # the tie broken the other way: the shortest in their status first
+    assert listed([{"by": "awareScore"}, {"by": "status", "direction": "asc"}]) == [
+        second_admission,
+        third_admission,
+        admission,
+    ]
+    assert listed(
+        [{"by": "globalScore"}, {"by": "awareScore", "direction": "asc"}]
+    ) == [admission, second_admission, third_admission]
+    # without "status", it still breaks the ties left
+    assert listed([{"by": "globalScore"}]) == [
+        admission,
+        second_admission,
+        third_admission,
+    ]
+
+
+def test_worklist_refuses_an_order_key_twice(
+    client, infection_controller_headers, infection_control, admission
+):
+    """Each key of the order at most once, at most three"""
+    for order in (
+        [{"by": "status"}, {"by": "status", "direction": "asc"}],
+        [{"by": "name"}],
+        [{"by": "status", "direction": "up"}],
+    ):
+        response = client.post(
+            "/infection-control/admissions",
+            json={"status": [PENDING], "order": order},
+            headers=infection_controller_headers,
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, order
 
 
 def test_worklist_refuses_an_unknown_order(
