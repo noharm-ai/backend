@@ -116,6 +116,8 @@ def _cleanup():
 
     session.execute(text("DELETE FROM demo.presmed WHERE fkpresmed >= 100000001"))
     session.execute(text("DELETE FROM demo.presmed_audit WHERE fkpresmed >= 100000001"))
+    # item notes written against test items (test_prescription_drug_notes.py)
+    session.execute(text("DELETE FROM demo.observacao WHERE fkpresmed >= 100000001"))
 
     session.execute(text("DELETE FROM demo.checkedindex"))
 

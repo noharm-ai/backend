@@ -43,7 +43,8 @@ def cookie_user(clean_test_artifacts):  # noqa: ARG001
             "   public.crypt('IrrelevantPass1', public.gen_salt('bf', 8)),"
             "   'demo', :external, CAST(:config AS json), true)"
             " ON CONFLICT (idusuario) DO UPDATE SET"
-            "   email = EXCLUDED.email, ativo = true"
+            "   email = EXCLUDED.email, schema = EXCLUDED.schema,"
+            "   fkusuario = EXCLUDED.fkusuario, config = EXCLUDED.config, ativo = true"
         ),
         {
             "id": _USER_ID,
